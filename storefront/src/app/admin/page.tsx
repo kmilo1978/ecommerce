@@ -127,7 +127,7 @@ export default function AdminDashboardPage() {
   const [csvText, setCsvText] = useState("");
   const [syncResult, setSyncResult] = useState<string | null>(null);
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async (targetUpsellCat?: string) => {
     setLoading(true);
     setError(null);
     try {
@@ -156,8 +156,9 @@ export default function AdminDashboardPage() {
         const rulesList: UpsellRule[] = uJson.rules || [];
         setUpsellRules(rulesList);
         setUpsellCategories(uJson.categories || []);
+        const desiredHandle = targetUpsellCat || activeUpsellCat;
         const current =
-          rulesList.find((r) => r.category_handle === activeUpsellCat) ||
+          rulesList.find((r) => r.category_handle === desiredHandle) ||
           rulesList[0];
         if (current) {
           setUpsellModeDraft(current.mode);
@@ -232,7 +233,7 @@ export default function AdminDashboardPage() {
       setStatusMsg(
         `Regla de upsell para "${activeUpsellCat}" guardada en modo ${upsellModeDraft === "manual" ? "Manual" : "Automático"}.`
       );
-      await loadOverview();
+      await loadOverview(activeUpsellCat);
     } catch (err) {
       setStatusMsg(
         err instanceof Error ? err.message : "Error guardando regla de upsell."
