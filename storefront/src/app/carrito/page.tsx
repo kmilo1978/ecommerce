@@ -36,6 +36,7 @@ function CarritoInner() {
   } = useCart();
 
   const [upsells, setUpsells] = useState<UpsellItem[]>([]);
+  const [upsellMode, setUpsellMode] = useState<"manual" | "auto">("auto");
   const [availablePromos, setAvailablePromos] = useState<DemoPromotion[]>([]);
   const [promoInput, setPromoInput] = useState("");
   const [promoMsg, setPromoMsg] = useState<string | null>(null);
@@ -48,11 +49,12 @@ function CarritoInner() {
   const [zoomProduct, setZoomProduct] = useState<RichProduct | null>(null);
 
   const loadExtras = useCallback(async (activeId: string | null) => {
-    const [u, p] = await Promise.all([
+    const [uRes, p] = await Promise.all([
       fetchCartUpsell(activeId),
       fetchActivePromotions(),
     ]);
-    setUpsells(u);
+    setUpsells(uRes.recommendations);
+    setUpsellMode(uRes.mode_used);
     setAvailablePromos(p);
   }, []);
 
@@ -448,13 +450,20 @@ function CarritoInner() {
               aria-label="Piezas recomendadas para completar tu pedido"
               className="border-t border-sandBorder pt-10"
             >
-              <div className="mb-6">
-                <h2 className="font-serif text-2xl sm:text-3xl font-semibold text-ink">
-                  Completa tu conjunto (Upsell sugerido)
-                </h2>
-                <p className="mt-1 text-sm text-inkMuted">
-                  Recomendaciones seleccionadas automáticamente según la categoría y material de las piezas en tu carrito.
-                </p>
+              <div className="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                <div>
+                  <h2 className="font-serif text-2xl sm:text-3xl font-semibold text-ink">
+                    Completa tu conjunto (Upsell sugerido)
+                  </h2>
+                  <p className="mt-1 text-sm text-inkMuted">
+                    {upsellMode === "manual"
+                      ? "Piezas seleccionadas manualmente desde el panel administrativo para esta categoría."
+                      : "Recomendaciones seleccionadas automáticamente según la categoría y material de las piezas en tu carrito."}
+                  </p>
+                </div>
+                <span className="self-start sm:self-auto px-2.5 py-1 rounded bg-sand text-xs font-semibold text-ink">
+                  Modo {upsellMode === "manual" ? "Manual" : "Automático"}
+                </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">

@@ -10,6 +10,7 @@ import {
   resolveImageUrl,
   RichProduct,
   sendAbandonedHeartbeat,
+  UpsellRule,
 } from "@/lib/medusa";
 
 type AbandonedCartItem = {
@@ -77,6 +78,7 @@ type OverviewData = {
 type AdminTab =
   | "catalog"
   | "promotions"
+  | "upsell"
   | "abandoned"
   | "orders"
   | "chats"
@@ -87,6 +89,18 @@ export default function AdminDashboardPage() {
   const [data, setData] = useState<OverviewData | null>(null);
   const [promotions, setPromotions] = useState<DemoPromotion[]>([]);
   const [abandonedCarts, setAbandonedCarts] = useState<AbandonedCartItem[]>([]);
+  const [upsellRules, setUpsellRules] = useState<UpsellRule[]>([]);
+  const [upsellCategories, setUpsellCategories] = useState<
+    { id: string; name: string; handle: string }[]
+  >([]);
+  const [activeUpsellCat, setActiveUpsellCat] = useState<string>("default");
+  const [upsellModeDraft, setUpsellModeDraft] = useState<"auto" | "manual">("auto");
+  const [upsellSelectedIds, setUpsellSelectedIds] = useState<string[]>([]);
+  const [upsellReasonDraft, setUpsellReasonDraft] = useState("");
+  const [upsellFilterCat, setUpsellFilterCat] = useState<string>("");
+  const [upsellFilterSearch, setUpsellFilterSearch] = useState<string>("");
+  const [savingUpsell, setSavingUpsell] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -117,10 +131,11 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ovRes, prRes, abRes] = await Promise.all([
+      const [ovRes, prRes, abRes, upRes] = await Promise.all([
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/overview`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/promotions`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/abandoned-carts`, { cache: "no-store" }),
+        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/upsell-rules`, { cache: "no-store" }),
       ]);
       if (!ovRes.ok) {
         throw new Error(`Error consultando panel (${ovRes.status})`);
@@ -135,6 +150,20 @@ export default function AdminDashboardPage() {
       if (abRes.ok) {
         const aJson = await abRes.json();
         setAbandonedCarts(aJson.abandoned_carts || []);
+      }
+      if (upRes.ok) {
+        const uJson = await upRes.json();
+        const rulesList: UpsellRule[] = uJson.rules || [];
+        setUpsellRules(rulesList);
+        setUpsellCategories(uJson.categories || []);
+        const current =
+          rulesList.find((r) => r.category_handle === activeUpsellCat) ||
+          rulesList[0];
+        if (current) {
+          setUpsellModeDraft(current.mode);
+          setUpsellSelectedIds(current.selected_product_ids || []);
+          setUpsellReasonDraft(current.custom_reason || "");
+        }
       }
 
       const drafts: Record<
@@ -165,6 +194,53 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  const handleSelectUpsellCategory = (handle: string) => {
+    setActiveUpsellCat(handle);
+    const rule = upsellRules.find((r) => r.category_handle === handle);
+    setUpsellModeDraft(rule?.mode || "auto");
+    setUpsellSelectedIds(rule?.selected_product_ids || []);
+    setUpsellReasonDraft(rule?.custom_reason || "");
+  };
+
+  const handleToggleUpsellProduct = (productId: string) => {
+    setUpsellSelectedIds((prev) =>
+      prev.includes(productId)
+        ? prev.filter((id) => id !== productId)
+        : [...prev, productId]
+    );
+  };
+
+  const handleSaveUpsellRule = async () => {
+    setSavingUpsell(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`${MEDUSA_BACKEND_URL}/admin-demo/upsell-rules`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category_handle: activeUpsellCat,
+          mode: upsellModeDraft,
+          selected_product_ids: upsellSelectedIds,
+          custom_reason: upsellReasonDraft,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.message || "Error guardando regla de upsell.");
+      }
+      setStatusMsg(
+        `Regla de upsell para "${activeUpsellCat}" guardada en modo ${upsellModeDraft === "manual" ? "Manual" : "Automático"}.`
+      );
+      await loadOverview();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error ? err.message : "Error guardando regla de upsell."
+      );
+    } finally {
+      setSavingUpsell(false);
+    }
+  };
 
   const handleSaveVariant = async (productId: string, variantId: string) => {
     const draft = editingDraft[variantId];
@@ -396,6 +472,7 @@ export default function AdminDashboardPage() {
           [
             ["catalog", "Productos e inventario"],
             ["promotions", "Promociones y cupones"],
+            ["upsell", "Upsell (Manual / Auto)"],
             ["abandoned", "Carritos abandonados"],
             ["orders", "Pedidos y leads"],
             ["chats", "Conversaciones WhatsApp"],
@@ -693,6 +770,263 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Pestaña Upsell Manual o Automático */}
+      {!loading && !error && data && tab === "upsell" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Selección de categoría origen */}
+          <div className="lg:col-span-4 bg-white border border-sandBorder rounded-lg p-5 space-y-3">
+            <h2 className="font-serif text-2xl font-semibold text-ink">
+              Categoría en el carrito
+            </h2>
+            <p className="text-xs text-inkMuted">
+              Elige la categoría que dispara estas recomendaciones cuando el cliente agrega una pieza.
+            </p>
+            <div className="space-y-2 pt-1">
+              {(upsellRules.length
+                ? upsellRules
+                : [
+                    {
+                      category_handle: "default",
+                      category_name: "Por defecto (Todo el catálogo)",
+                      mode: "auto" as const,
+                      selected_product_ids: [],
+                      custom_reason: "",
+                    },
+                    ...upsellCategories.map((c) => ({
+                      category_handle: c.handle,
+                      category_name: c.name,
+                      mode: "auto" as const,
+                      selected_product_ids: [],
+                      custom_reason: "",
+                    })),
+                  ]
+              ).map((rule) => {
+                const isActive = activeUpsellCat === rule.category_handle;
+                return (
+                  <button
+                    key={rule.category_handle}
+                    type="button"
+                    onClick={() => handleSelectUpsellCategory(rule.category_handle)}
+                    className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-md border flex items-center justify-between gap-2 text-left ${
+                      isActive
+                        ? "bg-ink text-ivory border-ink"
+                        : "bg-ivory text-ink border-sandBorder hover:bg-sand"
+                    }`}
+                  >
+                    <span className="text-sm font-medium">
+                      {rule.category_name}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-xs font-semibold ${
+                        isActive
+                          ? "bg-goldLight text-ink"
+                          : rule.mode === "manual"
+                            ? "bg-sand text-ink"
+                            : "bg-white border border-sandBorder text-inkMuted"
+                      }`}
+                    >
+                      {rule.mode === "manual"
+                        ? `Manual (${rule.selected_product_ids.length})`
+                        : "Auto"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Configuración de modo y selector de productos por categoría */}
+          <div className="lg:col-span-8 bg-white border border-sandBorder rounded-lg p-5 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-sandBorder pb-4">
+              <div>
+                <h2 className="font-serif text-2xl font-semibold text-ink">
+                  Modo de Upsell:{" "}
+                  {upsellRules.find((r) => r.category_handle === activeUpsellCat)
+                    ?.category_name || activeUpsellCat}
+                </h2>
+                <p className="text-xs text-inkMuted mt-0.5">
+                  Alterna entre recomendación inteligente automática o selección manual de productos.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingUpsell}
+                onClick={() => void handleSaveUpsellRule()}
+                className="min-h-[44px] px-5 rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted disabled:opacity-50 shrink-0"
+              >
+                {savingUpsell ? "Guardando..." : "Guardar regla de upsell"}
+              </button>
+            </div>
+
+            {/* Selector Automático vs Manual */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="Modo de upsell">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={upsellModeDraft === "auto"}
+                onClick={() => setUpsellModeDraft("auto")}
+                className={`min-h-[48px] p-4 rounded-lg border text-left transition-colors ${
+                  upsellModeDraft === "auto"
+                    ? "border-gold bg-sand/70 ring-1 ring-gold"
+                    : "border-sandBorder bg-ivory hover:bg-sand/40"
+                }`}
+              >
+                <p className="text-sm font-semibold text-ink">
+                  Automático (Inteligente)
+                </p>
+                <p className="text-xs text-inkMuted mt-1">
+                  El sistema elige hasta 3 piezas complementarias según categoría, material y descuento.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={upsellModeDraft === "manual"}
+                onClick={() => setUpsellModeDraft("manual")}
+                className={`min-h-[48px] p-4 rounded-lg border text-left transition-colors ${
+                  upsellModeDraft === "manual"
+                    ? "border-gold bg-sand/70 ring-1 ring-gold"
+                    : "border-sandBorder bg-ivory hover:bg-sand/40"
+                }`}
+              >
+                <p className="text-sm font-semibold text-ink">
+                  Manual (Por selección)
+                </p>
+                <p className="text-xs text-inkMuted mt-1">
+                  Tú decides exactamente qué productos mostrar filtrando el catálogo por categoría.
+                </p>
+              </button>
+            </div>
+
+            <div>
+              <label htmlFor="upsell-reason-input" className="block text-xs font-semibold text-ink mb-1">
+                Mensaje de recomendación en el carrito (opcional)
+              </label>
+              <input
+                id="upsell-reason-input"
+                type="text"
+                value={upsellReasonDraft}
+                onChange={(e) => setUpsellReasonDraft(e.target.value)}
+                placeholder="Ej. Combina tu compra con estas piezas seleccionadas"
+                className="aura-input text-sm"
+              />
+            </div>
+
+            {upsellModeDraft === "manual" && (
+              <div className="space-y-4 border-t border-sandBorder pt-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-ink">
+                      Seleccionar productos para ofrecer ({upsellSelectedIds.length} elegidos)
+                    </p>
+                    <p className="text-xs text-inkMuted">
+                      Filtra por categoría para marcar las piezas del upsell manual.
+                    </p>
+                  </div>
+                  <input
+                    type="search"
+                    value={upsellFilterSearch}
+                    onChange={(e) => setUpsellFilterSearch(e.target.value)}
+                    placeholder="Buscar producto..."
+                    className="aura-input sm:w-56 text-xs"
+                  />
+                </div>
+
+                {/* Filtro por categoría para seleccionar productos */}
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar productos por categoría">
+                  <button
+                    type="button"
+                    onClick={() => setUpsellFilterCat("")}
+                    className={`min-h-[40px] px-3 rounded-md text-xs font-semibold border ${
+                      upsellFilterCat === ""
+                        ? "bg-ink text-ivory border-ink"
+                        : "bg-ivory text-ink border-sandBorder hover:bg-sand"
+                    }`}
+                  >
+                    Todas ({data.products.length})
+                  </button>
+                  {upsellCategories.map((c) => (
+                    <button
+                      key={c.handle}
+                      type="button"
+                      onClick={() => setUpsellFilterCat(c.handle)}
+                      className={`min-h-[40px] px-3 rounded-md text-xs font-semibold border ${
+                        upsellFilterCat === c.handle
+                          ? "bg-ink text-ivory border-ink"
+                          : "bg-ivory text-ink border-sandBorder hover:bg-sand"
+                      }`}
+                    >
+                      {c.name} (
+                      {
+                        data.products.filter(
+                          (p) => p.category_handle === c.handle
+                        ).length
+                      }
+                      )
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[380px] overflow-y-auto pr-1">
+                  {data.products
+                    .filter((p) => {
+                      if (upsellFilterCat && p.category_handle !== upsellFilterCat)
+                        return false;
+                      if (
+                        upsellFilterSearch.trim() &&
+                        !`${p.title} ${p.material} ${p.category}`
+                          .toLowerCase()
+                          .includes(upsellFilterSearch.trim().toLowerCase())
+                      )
+                        return false;
+                      return true;
+                    })
+                    .map((p) => {
+                      const checked = upsellSelectedIds.includes(p.id);
+                      const img = resolveImageUrl(p.images[0] || p.thumbnail);
+                      return (
+                        <label
+                          key={p.id}
+                          className={`min-h-[56px] p-2.5 rounded-md border flex items-center gap-3 cursor-pointer ${
+                            checked
+                              ? "border-gold bg-sand/70 ring-1 ring-gold"
+                              : "border-sandBorder bg-ivory hover:bg-sand/30"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleToggleUpsellProduct(p.id)}
+                            className="w-4 h-4 accent-[#8B6720] shrink-0"
+                          />
+                          {img ? (
+                            <img
+                              src={img}
+                              alt={p.title}
+                              className="w-11 h-11 rounded object-cover border border-sandBorder shrink-0"
+                            />
+                          ) : (
+                            <div className="w-11 h-11 rounded bg-sand shrink-0" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-ink truncate">
+                              {p.title}
+                            </p>
+                            <p className="text-[11px] text-inkMuted truncate">
+                              {p.category} · {formatCop(p.min_price_cop)}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                </div>
               </div>
             )}
           </div>

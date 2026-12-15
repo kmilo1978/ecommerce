@@ -147,6 +147,16 @@ export async function ensureDemoTables(container: MedusaContainer): Promise<void
     );
   `);
 
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_upsell_rules (
+      category_handle TEXT PRIMARY KEY,
+      mode TEXT NOT NULL DEFAULT 'auto',
+      selected_product_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+      custom_reason TEXT,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
   tablesReady = true;
 }
 
@@ -1422,13 +1432,115 @@ export async function applyOrRemoveCartPromotion(
   return getCartDetails(container, cartId);
 }
 
-export async function getCartUpsellRecommendations(
+export type UpsellRule = {
+  category_handle: string;
+  category_name: string;
+  mode: "auto" | "manual";
+  selected_product_ids: string[];
+  custom_reason: string;
+  updated_at?: string;
+};
+
+export async function listUpsellRules(container: MedusaContainer): Promise<{
+  categories: { id: string; name: string; handle: string }[];
+  rules: UpsellRule[];
+}> {
+  await ensureDemoTables(container);
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{
+      rows: {
+        category_handle: string;
+        mode: string;
+        selected_product_ids: string[] | string;
+        custom_reason: string | null;
+        updated_at: string;
+      }[];
+    }>;
+  };
+
+  const [{ data: categories }, rulesRes] = await Promise.all([
+    query.graph({
+      entity: "product_category",
+      fields: ["id", "name", "handle"],
+    }),
+    pg.raw(`SELECT * FROM aura_upsell_rules`),
+  ]);
+
+  const catList = (categories as { id: string; name: string; handle: string }[]) || [];
+  const savedByHandle = new Map(rulesRes.rows.map((r) => [r.category_handle, r]));
+
+  const allHandles: { handle: string; name: string }[] = [
+    { handle: "default", name: "Por defecto (Todo el catálogo)" },
+    ...catList.map((c) => ({ handle: c.handle, name: c.name })),
+  ];
+
+  const rules: UpsellRule[] = allHandles.map((entry) => {
+    const saved = savedByHandle.get(entry.handle);
+    const rawIds = saved?.selected_product_ids;
+    const parsedIds = Array.isArray(rawIds)
+      ? rawIds
+      : typeof rawIds === "string"
+        ? (JSON.parse(rawIds) as string[])
+        : [];
+
+    return {
+      category_handle: entry.handle,
+      category_name: entry.name,
+      mode: saved?.mode === "manual" ? "manual" : "auto",
+      selected_product_ids: parsedIds,
+      custom_reason: saved?.custom_reason || "",
+      updated_at: saved?.updated_at,
+    };
+  });
+
+  return { categories: catList, rules };
+}
+
+export async function saveUpsellRule(
+  container: MedusaContainer,
+  input: {
+    categoryHandle: string;
+    mode: "auto" | "manual";
+    selectedProductIds?: string[];
+    customReason?: string;
+  }
+) {
+  await ensureDemoTables(container);
+  const handle = input.categoryHandle.trim().toLowerCase() || "default";
+  const mode = input.mode === "manual" ? "manual" : "auto";
+  const productIds = Array.from(new Set(input.selectedProductIds || []));
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+
+  await pg.raw(
+    `INSERT INTO aura_upsell_rules (category_handle, mode, selected_product_ids, custom_reason, updated_at)
+     VALUES (?, ?, ?::jsonb, ?, NOW())
+     ON CONFLICT (category_handle) DO UPDATE SET
+       mode = EXCLUDED.mode,
+       selected_product_ids = EXCLUDED.selected_product_ids,
+       custom_reason = EXCLUDED.custom_reason,
+       updated_at = NOW()`,
+    [handle, mode, JSON.stringify(productIds), input.customReason?.trim() || ""]
+  );
+
+  const { rules } = await listUpsellRules(container);
+  return rules.find((r) => r.category_handle === handle) || null;
+}
+
+export async function getCartUpsellWithMeta(
   container: MedusaContainer,
   cartId?: string
-): Promise<{ product: RichProduct; reason: string }[]> {
+): Promise<{
+  mode_used: "manual" | "auto";
+  category_matched: string;
+  recommendations: { product: RichProduct; reason: string; source: "manual" | "auto" }[];
+}> {
   const catalog = await getRichCatalog(container, { onlyInStock: true });
   let inCartHandles = new Set<string>();
   let inCartCategories = new Set<string>();
+  const orderedCategories: string[] = [];
   let preferredMaterials: string[] = [];
 
   if (cartId) {
@@ -1444,6 +1556,9 @@ export async function getCartUpsellRecommendations(
       if (matched) {
         inCartHandles.add(matched.handle);
         inCartCategories.add(matched.category_handle);
+        if (!orderedCategories.includes(matched.category_handle)) {
+          orderedCategories.push(matched.category_handle);
+        }
         if (normalizeText(matched.material).includes("oro")) preferredMaterials.push("oro");
         if (normalizeText(matched.material).includes("plata")) preferredMaterials.push("plata");
         if (normalizeText(matched.material).includes("turquesa")) preferredMaterials.push("turquesa");
@@ -1451,12 +1566,41 @@ export async function getCartUpsellRecommendations(
     }
   }
 
+  // Evaluar primero si hay regla manual configurada para las categorías del carrito o "default"
+  const { rules } = await listUpsellRules(container);
+  const activeRule =
+    orderedCategories
+      .map((catH) => rules.find((r) => r.category_handle === catH && r.mode === "manual"))
+      .find((r) => Boolean(r && r.selected_product_ids.length > 0)) ||
+    rules.find((r) => r.category_handle === "default" && r.mode === "manual");
+
+  if (activeRule && activeRule.selected_product_ids.length > 0) {
+    const manualPicked = activeRule.selected_product_ids
+      .map((pid) => catalog.find((p) => p.id === pid))
+      .filter((p): p is RichProduct => Boolean(p && !inCartHandles.has(p.handle)));
+
+    if (manualPicked.length > 0) {
+      const reasonText =
+        activeRule.custom_reason ||
+        `Selección recomendada para combinar con ${activeRule.category_name}`;
+      return {
+        mode_used: "manual",
+        category_matched: activeRule.category_handle,
+        recommendations: manualPicked.slice(0, 4).map((product) => ({
+          product,
+          reason: reasonText,
+          source: "manual",
+        })),
+      };
+    }
+  }
+
+  // Modo automático inteligente
   const candidates = catalog.filter((p) => !inCartHandles.has(p.handle));
   const scored = candidates.map((p) => {
     let score = 0;
     let reason = "Complemento sugerido en el catálogo Aura Jewelry";
 
-    // Priorizar categoría complementaria a la que ya lleva el cliente
     if (inCartCategories.has("collares") && p.category_handle !== "collares") {
       score += 4;
       reason =
@@ -1491,7 +1635,23 @@ export async function getCartUpsellRecommendations(
   });
 
   scored.sort((a, b) => b.score - a.score || a.product.min_price_cop - b.product.min_price_cop);
-  return scored.slice(0, 3).map(({ product, reason }) => ({ product, reason }));
+  return {
+    mode_used: "auto",
+    category_matched: orderedCategories[0] || "default",
+    recommendations: scored.slice(0, 3).map(({ product, reason }) => ({
+      product,
+      reason,
+      source: "auto",
+    })),
+  };
+}
+
+export async function getCartUpsellRecommendations(
+  container: MedusaContainer,
+  cartId?: string
+): Promise<{ product: RichProduct; reason: string }[]> {
+  const res = await getCartUpsellWithMeta(container, cartId);
+  return res.recommendations.map(({ product, reason }) => ({ product, reason }));
 }
 
 export async function recordAbandonedCartHeartbeat(

@@ -1,8 +1,9 @@
-export const MEDUSA_BACKEND_URL =
+﻿export const MEDUSA_BACKEND_URL =
   process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL || "http://localhost:9000";
 
 export const MEDUSA_PUBLISHABLE_KEY =
-  process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY || "";
+  process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY ||
+  "";
 
 export type RichVariant = {
   id: string;
@@ -104,6 +105,22 @@ export type DemoPromotion = {
 export type UpsellItem = {
   product: RichProduct;
   reason: string;
+  source?: "manual" | "auto";
+};
+
+export type UpsellResponse = {
+  mode_used: "manual" | "auto";
+  category_matched: string;
+  recommendations: UpsellItem[];
+};
+
+export type UpsellRule = {
+  category_handle: string;
+  category_name: string;
+  mode: "auto" | "manual";
+  selected_product_ids: string[];
+  custom_reason: string;
+  updated_at?: string;
 };
 
 export function formatCop(amount: number | null | undefined): string {
@@ -119,6 +136,7 @@ export function formatCop(amount: number | null | undefined): string {
 
 export function resolveImageUrl(url?: string | null): string {
   if (!url) return "";
+  // Preferir archivo local en public/images/products si coincide con el SKU WebP
   const match = url.match(/(AURA-\d{3}-(?:main|lifestyle|detail)\.webp)/i);
   if (match) {
     return `/images/products/${match[1]}`;
@@ -240,15 +258,21 @@ export async function updateCartItemQty(
 }
 
 
-export async function fetchCartUpsell(cartId?: string | null): Promise<UpsellItem[]> {
+export async function fetchCartUpsell(cartId?: string | null): Promise<UpsellResponse> {
   const qs = cartId ? `?cart_id=${encodeURIComponent(cartId)}` : "";
   const res = await fetch(`${MEDUSA_BACKEND_URL}/store/cart-upsell${qs}`, {
     headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
     cache: "no-store",
   });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    return { mode_used: "auto", category_matched: "default", recommendations: [] };
+  }
   const data = await res.json();
-  return data.recommendations || [];
+  return {
+    mode_used: data.mode_used === "manual" ? "manual" : "auto",
+    category_matched: data.category_matched || "default",
+    recommendations: data.recommendations || [],
+  };
 }
 
 export async function fetchActivePromotions(): Promise<DemoPromotion[]> {
@@ -301,3 +325,4 @@ export async function sendAbandonedHeartbeat(params: {
     }),
   });
 }
+
