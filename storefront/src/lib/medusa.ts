@@ -328,6 +328,17 @@ export async function sendAbandonedHeartbeat(params: {
   });
 }
 
+export type PaymentPlanRecord = {
+  cart_id?: string;
+  order_id?: string | null;
+  payment_mode: "prepaid" | "cod_full" | "cod_advance";
+  advance_percent: number;
+  total_cop: number;
+  paid_now_cop: number;
+  collect_on_delivery_cop: number;
+  gateway_used: string;
+};
+
 export type BoldPaymentSettingsMasked = {
   active_provider: "pp_system_default" | "bold";
   bold_environment: "sandbox" | "production";
@@ -336,6 +347,10 @@ export type BoldPaymentSettingsMasked = {
   has_webhook_secret: boolean;
   bold_payment_methods: string[];
   bold_callback_url: string;
+  cod_enabled: boolean;
+  cod_allow_full: boolean;
+  cod_allow_advance: boolean;
+  cod_advance_percent: number;
   webhook_endpoint: string;
   webhook_events: {
     id: number;
@@ -353,6 +368,10 @@ export type StorePaymentConfig = {
   bold_ready: boolean;
   bold_environment: "sandbox" | "production";
   bold_payment_methods: string[];
+  cod_enabled: boolean;
+  cod_allow_full: boolean;
+  cod_allow_advance: boolean;
+  cod_advance_percent: number;
 };
 
 export async function fetchStorePaymentConfig(): Promise<StorePaymentConfig> {
@@ -369,6 +388,10 @@ export async function fetchStorePaymentConfig(): Promise<StorePaymentConfig> {
       bold_ready: false,
       bold_environment: "sandbox",
       bold_payment_methods: ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"],
+      cod_enabled: true,
+      cod_allow_full: true,
+      cod_allow_advance: true,
+      cod_advance_percent: 30,
     };
   }
   return res.json();
@@ -377,10 +400,14 @@ export async function fetchStorePaymentConfig(): Promise<StorePaymentConfig> {
 export async function createBoldPaymentLink(params: {
   cartId: string;
   description?: string;
+  paymentMode?: "prepaid" | "cod_advance";
+  advancePercent?: number;
 }): Promise<{
   ok: boolean;
   cart_id: string;
   amount_cop: number;
+  total_cop?: number;
+  payment_plan?: PaymentPlanRecord | null;
   payment_link: string | null;
   url: string | null;
   raw?: unknown;
@@ -394,6 +421,8 @@ export async function createBoldPaymentLink(params: {
     body: JSON.stringify({
       cart_id: params.cartId,
       description: params.description,
+      payment_mode: params.paymentMode,
+      advance_percent: params.advancePercent,
     }),
   });
   const data = await res.json();

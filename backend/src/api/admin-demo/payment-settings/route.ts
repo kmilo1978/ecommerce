@@ -17,6 +17,10 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     bold_webhook_secret?: string;
     bold_payment_methods?: string[];
     bold_callback_url?: string;
+    cod_enabled?: boolean;
+    cod_allow_full?: boolean;
+    cod_allow_advance?: boolean;
+    cod_advance_percent?: number;
     clear_keys?: boolean;
   };
 

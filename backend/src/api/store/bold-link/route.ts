@@ -5,6 +5,8 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
   const body = (req.body || {}) as {
     cart_id?: string;
     description?: string;
+    payment_mode?: "prepaid" | "cod_advance";
+    advance_percent?: number;
   };
   if (!body.cart_id) {
     return res
@@ -16,7 +18,11 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     const result = await createBoldPaymentLinkForCart(
       req.scope,
       body.cart_id,
-      body.description
+      body.description,
+      {
+        paymentMode: body.payment_mode,
+        advancePercent: body.advance_percent,
+      }
     );
     return res.json(result);
   } catch (err) {

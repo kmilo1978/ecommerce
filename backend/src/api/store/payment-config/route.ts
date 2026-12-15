@@ -9,5 +9,9 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     bold_ready: settings.has_api_key,
     bold_environment: settings.bold_environment,
     bold_payment_methods: settings.bold_payment_methods,
+    cod_enabled: settings.cod_enabled,
+    cod_allow_full: settings.cod_allow_full,
+    cod_allow_advance: settings.cod_allow_advance,
+    cod_advance_percent: settings.cod_advance_percent,
   });
 }

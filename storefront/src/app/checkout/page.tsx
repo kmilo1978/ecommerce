@@ -10,6 +10,7 @@ import {
   fetchStorePaymentConfig,
   formatCop,
   MEDUSA_BACKEND_URL,
+  PaymentPlanRecord,
   StorePaymentConfig,
 } from "@/lib/medusa";
 
@@ -21,6 +22,7 @@ type OrderReceipt = {
   subtotal: number;
   shipping_total: number;
   total: number;
+  payment_plan?: PaymentPlanRecord | null;
   items?: { id: string; title: string; quantity: number; unit_price: number }[];
 };
 
@@ -47,11 +49,17 @@ function CheckoutInner() {
     null
   );
   const [selectedGateway, setSelectedGateway] = useState<
-    "pp_system_default" | "bold"
+    "pp_system_default" | "bold" | "cod"
   >("pp_system_default");
+  const [codOption, setCodOption] = useState<"cod_full" | "cod_advance">(
+    "cod_full"
+  );
   const [boldLinkResult, setBoldLinkResult] = useState<{
     url: string;
     amount_cop: number;
+    total_cop?: number;
+    collect_on_delivery_cop?: number;
+    advance_percent?: number;
     cart_id: string;
   } | null>(null);
 
@@ -78,12 +86,32 @@ function CheckoutInner() {
         } else {
           setSelectedGateway("pp_system_default");
         }
+        if (payCfg.cod_allow_full) {
+          setCodOption("cod_full");
+        } else if (payCfg.cod_allow_advance) {
+          setCodOption("cod_advance");
+        }
       } catch {
         // Si falla el listado inicial, el backend aplicará la tarifa por defecto
       }
     };
     void loadShippingAndPayments();
   }, []);
+
+  const selectedShippingObj = shippingOptions.find(
+    (opt) => opt.id === selectedShipping
+  );
+  const shippingCostCop =
+    selectedShippingObj?.prices?.find((p) => p.currency_code === "cop")
+      ?.amount ?? (shippingOptions.length ? 12000 : 0);
+  const piecesSubtotal = Math.max(
+    0,
+    (cart?.subtotal || 0) - (cart?.discount_total || 0)
+  );
+  const estimatedTotalCop = piecesSubtotal + shippingCostCop;
+  const codAdvancePct = paymentConfig?.cod_advance_percent || 30;
+  const codAdvanceCop = Math.round((estimatedTotalCop * codAdvancePct) / 100);
+  const codBalanceCop = Math.max(0, estimatedTotalCop - codAdvanceCop);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -97,8 +125,25 @@ function CheckoutInner() {
     setError(null);
     setBoldLinkResult(null);
     try {
-      const useBoldGateway =
-        selectedGateway === "bold" && Boolean(paymentConfig?.bold_ready);
+      const isCod =
+        selectedGateway === "cod" && Boolean(paymentConfig?.cod_enabled);
+      const effectiveMode: "prepaid" | "cod_full" | "cod_advance" = isCod
+        ? codOption
+        : "prepaid";
+      const needsBoldLink =
+        Boolean(paymentConfig?.bold_ready) &&
+        (selectedGateway === "bold" ||
+          (isCod &&
+            codOption === "cod_advance" &&
+            paymentConfig?.active_provider === "bold"));
+
+      const gatewayLabel = needsBoldLink
+        ? "bold"
+        : effectiveMode === "cod_full"
+          ? "contra_entrega_100"
+          : effectiveMode === "cod_advance"
+            ? "contra_entrega_anticipo_demo"
+            : "pp_system_default";
 
       const res = await fetch(
         `${MEDUSA_BACKEND_URL}/agent/tools/generate_checkout`,
@@ -114,7 +159,10 @@ function CheckoutInner() {
             city,
             address_1: address,
             shipping_option_id: selectedShipping || undefined,
-            complete_order: !useBoldGateway,
+            complete_order: !needsBoldLink,
+            payment_mode: effectiveMode,
+            advance_percent: codAdvancePct,
+            gateway_used: gatewayLabel,
           }),
         }
       );
@@ -125,10 +173,16 @@ function CheckoutInner() {
         );
       }
 
-      if (useBoldGateway) {
+      if (needsBoldLink) {
         const linkRes = await createBoldPaymentLink({
           cartId: activeId,
-          description: `Pedido Aura Jewelry (${firstName} ${lastName})`,
+          description:
+            effectiveMode === "cod_advance"
+              ? `Anticipo ${codAdvancePct}% Aura Jewelry (${firstName} ${lastName})`
+              : `Pedido Aura Jewelry (${firstName} ${lastName})`,
+          paymentMode:
+            effectiveMode === "cod_advance" ? "cod_advance" : "prepaid",
+          advancePercent: codAdvancePct,
         });
         const paymentUrl = linkRes.url || linkRes.payment_link;
         if (!paymentUrl) {
@@ -139,6 +193,10 @@ function CheckoutInner() {
         setBoldLinkResult({
           url: paymentUrl,
           amount_cop: linkRes.amount_cop,
+          total_cop: linkRes.total_cop,
+          collect_on_delivery_cop:
+            linkRes.payment_plan?.collect_on_delivery_cop,
+          advance_percent: linkRes.payment_plan?.advance_percent,
           cart_id: linkRes.cart_id,
         });
         return;
@@ -173,7 +231,22 @@ function CheckoutInner() {
             Pedido #{receipt.display_id} registrado en Medusa
           </h1>
           <p className="text-sm text-inkMuted">
-            Se utilizó el proveedor de pago simulado <code className="font-mono">pp_system_default</code>. No se realizó ningún cobro real.
+            {receipt.payment_plan?.payment_mode === "cod_full" ? (
+              <>
+                Modalidad elegida: <strong className="text-ink">Pago Contra Entrega 100%</strong>. No pagaste nada ahora; cancelas{" "}
+                <strong className="text-ink">{formatCop(receipt.payment_plan.collect_on_delivery_cop)}</strong> al recibir tu pedido.
+              </>
+            ) : receipt.payment_plan?.payment_mode === "cod_advance" ? (
+              <>
+                Modalidad elegida: <strong className="text-ink">Contra Entrega con anticipo del {receipt.payment_plan.advance_percent}%</strong>.{" "}
+                Anticipo registrado hoy: <strong className="text-ink">{formatCop(receipt.payment_plan.paid_now_cop)}</strong>.{" "}
+                Saldo a pagar al recibir: <strong className="text-ink">{formatCop(receipt.payment_plan.collect_on_delivery_cop)}</strong>.
+              </>
+            ) : (
+              <>
+                Se utilizó el proveedor de pago simulado <code className="font-mono">pp_system_default</code>. No se realizó ningún cobro real.
+              </>
+            )}
           </p>
 
           <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-y border-sandBorder py-4 text-sm">
@@ -436,6 +509,90 @@ function CheckoutInner() {
                 </span>
               </label>
 
+              {paymentConfig?.cod_enabled && (
+                <div className="rounded-md bg-white border-2 border-sandBorder p-3 space-y-3">
+                  <label className="min-h-[48px] flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="gateway"
+                      value="cod"
+                      checked={selectedGateway === "cod"}
+                      onChange={() => setSelectedGateway("cod")}
+                      className="mt-1 accent-[#8B6720]"
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold text-ink">
+                        Pago Contra Entrega (al recibir en tu ciudad)
+                      </span>
+                      <span className="block text-xs text-inkMuted">
+                        Paga al recibir el paquete en casa o reserva tu envío adelantando un porcentaje.
+                      </span>
+                    </span>
+                  </label>
+
+                  {selectedGateway === "cod" && (
+                    <div className="pl-6 space-y-2 border-t border-sandBorder pt-3">
+                      {paymentConfig.cod_allow_full && (
+                        <label className="min-h-[48px] flex items-start justify-between gap-3 p-2.5 rounded border border-sandBorder bg-ivory cursor-pointer">
+                          <span className="flex items-start gap-2">
+                            <input
+                              type="radio"
+                              name="cod_option"
+                              value="cod_full"
+                              checked={codOption === "cod_full"}
+                              onChange={() => setCodOption("cod_full")}
+                              className="mt-1 accent-[#8B6720]"
+                            />
+                            <span>
+                              <span className="block text-xs font-semibold text-ink">
+                                Pagar 100% contra entrega
+                              </span>
+                              <span className="block text-xs text-inkMuted">
+                                Pagas $ 0 hoy y {formatCop(estimatedTotalCop)} al mensajero.
+                              </span>
+                            </span>
+                          </span>
+                          <span className="text-xs font-bold text-ink whitespace-nowrap">
+                            $ 0 hoy
+                          </span>
+                        </label>
+                      )}
+
+                      {paymentConfig.cod_allow_advance && (
+                        <label className="min-h-[48px] flex items-start justify-between gap-3 p-2.5 rounded border border-gold bg-sand/50 cursor-pointer">
+                          <span className="flex items-start gap-2">
+                            <input
+                              type="radio"
+                              name="cod_option"
+                              value="cod_advance"
+                              checked={codOption === "cod_advance"}
+                              onChange={() => setCodOption("cod_advance")}
+                              className="mt-1 accent-[#8B6720]"
+                            />
+                            <span>
+                              <span className="block text-xs font-semibold text-ink">
+                                Adelantar {codAdvancePct}% ahora y pagar saldo al recibir
+                              </span>
+                              <span className="block text-xs text-inkMuted">
+                                Pagas {formatCop(codAdvanceCop)} hoy (
+                                {paymentConfig.bold_ready &&
+                                paymentConfig.active_provider === "bold"
+                                  ? "con Bold"
+                                  : "modo demo"}
+                                ) y {formatCop(codBalanceCop)} contra entrega.
+                              </span>
+                            </span>
+                          </span>
+                          <span className="text-xs font-bold text-goldDark whitespace-nowrap">
+                            {formatCop(codAdvanceCop)} hoy
+                          </span>
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {paymentConfig?.bold_ready ? (
                 <label className="min-h-[56px] flex items-start gap-2.5 p-3 rounded-md bg-ivory border border-gold cursor-pointer">
                   <input
@@ -448,7 +605,7 @@ function CheckoutInner() {
                   />
                   <span>
                     <span className="block text-sm font-semibold text-ink">
-                      Pagar con Bold Colombia ({paymentConfig.bold_environment})
+                      Pagar 100% ahora con Bold Colombia ({paymentConfig.bold_environment})
                     </span>
                     <span className="block text-xs text-inkMuted">
                       Genera un Link de Pagos oficial con {paymentConfig.bold_payment_methods.join(", ")}.
@@ -457,9 +614,9 @@ function CheckoutInner() {
                 </label>
               ) : (
                 <p className="text-xs text-inkMuted px-1">
-                  ¿Deseas probar cobros con Bold? Configura tu llave en{" "}
+                  ¿Deseas probar cobros en línea con Bold? Configura tu llave en{" "}
                   <Link href="/admin" className="underline text-goldDark font-medium">
-                    Panel Admin (Pagos y Bold)
+                    Panel Admin (Pagos y Contra Entrega)
                   </Link>
                   .
                 </p>
@@ -470,7 +627,15 @@ function CheckoutInner() {
               <div className="p-4 rounded-md bg-goldLight border border-gold space-y-3">
                 <p className="text-sm font-semibold text-ink">
                   Link de pagos Bold listo ({formatCop(boldLinkResult.amount_cop)})
+                  {boldLinkResult.advance_percent
+                    ? ` · Anticipo ${boldLinkResult.advance_percent}%`
+                    : ""}
                 </p>
+                {boldLinkResult.collect_on_delivery_cop ? (
+                  <p className="text-xs font-medium text-ink">
+                    Saldo restante a pagar contra entrega: {formatCop(boldLinkResult.collect_on_delivery_cop)}
+                  </p>
+                ) : null}
                 <p className="text-xs text-inkMuted">
                   Cuando Bold apruebe el pago y envíe el webhook <code className="font-mono">SALE_APPROVED</code>, Medusa completará automáticamente el carrito <code className="font-mono">{boldLinkResult.cart_id}</code>.
                 </p>
@@ -497,12 +662,14 @@ function CheckoutInner() {
               className="w-full min-h-[48px] rounded-md bg-ink text-ivory text-base font-semibold hover:bg-inkMuted disabled:opacity-50"
             >
               {submitting
-                ? selectedGateway === "bold"
-                  ? "Generando enlace de pago en Bold..."
-                  : "Generando pedido de prueba en Medusa..."
-                : selectedGateway === "bold" && paymentConfig?.bold_ready
-                ? "Generar enlace de pago con Bold"
-                : "Confirmar pedido de prueba"}
+                ? "Procesando pedido..."
+                : selectedGateway === "cod"
+                  ? codOption === "cod_full"
+                    ? "Confirmar pedido Contra Entrega (100% al recibir)"
+                    : `Confirmar pedido con anticipo del ${codAdvancePct}%`
+                  : selectedGateway === "bold" && paymentConfig?.bold_ready
+                    ? "Generar enlace de pago con Bold"
+                    : "Confirmar pedido de prueba"}
             </button>
           </form>
 
@@ -526,9 +693,39 @@ function CheckoutInner() {
                   </li>
                 ))}
               </ul>
-              <div className="border-t border-sandBorder pt-3 flex justify-between text-base font-bold text-ink">
-                <span>Subtotal piezas</span>
-                <span>{formatCop(cart.subtotal)}</span>
+              <div className="border-t border-sandBorder pt-3 space-y-1.5 text-sm">
+                <div className="flex justify-between text-inkMuted">
+                  <span>Subtotal piezas</span>
+                  <span>{formatCop(piecesSubtotal)}</span>
+                </div>
+                <div className="flex justify-between text-inkMuted">
+                  <span>Envío estimado</span>
+                  <span>{formatCop(shippingCostCop)}</span>
+                </div>
+                <div className="flex justify-between text-base font-bold text-ink pt-1 border-t border-sandBorder">
+                  <span>Total pedido</span>
+                  <span>{formatCop(estimatedTotalCop)}</span>
+                </div>
+                {selectedGateway === "cod" && (
+                  <div className="mt-2 p-2.5 rounded bg-ivory border border-sandBorder text-xs space-y-1">
+                    <div className="flex justify-between font-semibold text-ink">
+                      <span>A pagar hoy</span>
+                      <span>
+                        {codOption === "cod_full"
+                          ? "$ 0"
+                          : formatCop(codAdvanceCop)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-goldDark font-semibold">
+                      <span>Saldo contra entrega</span>
+                      <span>
+                        {codOption === "cod_full"
+                          ? formatCop(estimatedTotalCop)
+                          : formatCop(codBalanceCop)}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </aside>

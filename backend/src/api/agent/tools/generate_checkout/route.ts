@@ -12,6 +12,9 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     city?: string;
     shipping_option_id?: string;
     complete_order?: boolean;
+    payment_mode?: "prepaid" | "cod_full" | "cod_advance";
+    advance_percent?: number;
+    gateway_used?: string;
   };
 
   if (!body.cart_id) {
@@ -31,11 +34,14 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
       city: body.city,
       shippingOptionId: body.shipping_option_id,
       completeOrder: Boolean(body.complete_order),
+      paymentMode: body.payment_mode,
+      advancePercent: body.advance_percent,
+      gatewayUsed: body.gateway_used,
     });
     return res.json({
       ok: true,
       test_environment: true,
-      payment_provider: "pp_system_default",
+      payment_provider: body.gateway_used || "pp_system_default",
       ...result,
     });
   } catch (err) {

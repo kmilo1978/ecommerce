@@ -168,7 +168,33 @@ export async function ensureDemoTables(container: MedusaContainer): Promise<void
       bold_webhook_secret TEXT,
       bold_payment_methods JSONB NOT NULL DEFAULT '["CREDIT_CARD","PSE","NEQUI","BOTON_BANCOLOMBIA"]'::jsonb,
       bold_callback_url TEXT,
+      cod_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      cod_allow_full BOOLEAN NOT NULL DEFAULT TRUE,
+      cod_allow_advance BOOLEAN NOT NULL DEFAULT TRUE,
+      cod_advance_percent INTEGER NOT NULL DEFAULT 30,
       updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
+  await pg.raw(`
+    ALTER TABLE aura_payment_settings
+      ADD COLUMN IF NOT EXISTS cod_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS cod_allow_full BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS cod_allow_advance BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS cod_advance_percent INTEGER NOT NULL DEFAULT 30;
+  `);
+
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_payment_plans (
+      cart_id TEXT PRIMARY KEY,
+      order_id TEXT,
+      payment_mode TEXT NOT NULL DEFAULT 'prepaid',
+      advance_percent INTEGER NOT NULL DEFAULT 0,
+      total_cop NUMERIC NOT NULL DEFAULT 0,
+      paid_now_cop NUMERIC NOT NULL DEFAULT 0,
+      collect_on_delivery_cop NUMERIC NOT NULL DEFAULT 0,
+      gateway_used TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
 
@@ -489,6 +515,93 @@ export async function addItemsToCart(
   return getCartDetails(container, cartId);
 }
 
+export type PaymentPlanRecord = {
+  cart_id: string;
+  order_id: string | null;
+  payment_mode: "prepaid" | "cod_full" | "cod_advance";
+  advance_percent: number;
+  total_cop: number;
+  paid_now_cop: number;
+  collect_on_delivery_cop: number;
+  gateway_used: string;
+};
+
+export async function saveOrderPaymentPlan(
+  container: MedusaContainer,
+  input: {
+    cartId: string;
+    orderId?: string | null;
+    paymentMode?: "prepaid" | "cod_full" | "cod_advance";
+    advancePercent?: number;
+    totalCop: number;
+    gatewayUsed?: string;
+  }
+): Promise<PaymentPlanRecord> {
+  await ensureDemoTables(container);
+  const mode =
+    input.paymentMode === "cod_full" || input.paymentMode === "cod_advance"
+      ? input.paymentMode
+      : "prepaid";
+  const pct =
+    mode === "cod_advance"
+      ? Math.min(95, Math.max(5, Math.round(Number(input.advancePercent || 30))))
+      : mode === "cod_full"
+        ? 0
+        : 100;
+  const total = Math.max(0, Math.round(Number(input.totalCop || 0)));
+  const paidNow =
+    mode === "cod_full"
+      ? 0
+      : mode === "cod_advance"
+        ? Math.round((total * pct) / 100)
+        : total;
+  const collectOnDelivery = Math.max(0, total - paidNow);
+  const gatewayUsed =
+    input.gatewayUsed ||
+    (mode === "cod_full" ? "contra_entrega_100" : "pp_system_default");
+
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+
+  await pg.raw(
+    `INSERT INTO aura_payment_plans (
+       cart_id, order_id, payment_mode, advance_percent, total_cop,
+       paid_now_cop, collect_on_delivery_cop, gateway_used
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (cart_id) DO UPDATE SET
+       order_id = COALESCE(EXCLUDED.order_id, aura_payment_plans.order_id),
+       payment_mode = EXCLUDED.payment_mode,
+       advance_percent = EXCLUDED.advance_percent,
+       total_cop = EXCLUDED.total_cop,
+       paid_now_cop = EXCLUDED.paid_now_cop,
+       collect_on_delivery_cop = EXCLUDED.collect_on_delivery_cop,
+       gateway_used = EXCLUDED.gateway_used`,
+    [
+      input.cartId,
+      input.orderId || null,
+      mode,
+      pct,
+      total,
+      paidNow,
+      collectOnDelivery,
+      gatewayUsed,
+    ]
+  );
+
+  return {
+    cart_id: input.cartId,
+    order_id: input.orderId || null,
+    payment_mode: mode,
+    advance_percent: pct,
+    total_cop: total,
+    paid_now_cop: paidNow,
+    collect_on_delivery_cop: collectOnDelivery,
+    gateway_used: gatewayUsed,
+  };
+}
+
 export async function prepareCheckoutForCart(
   container: MedusaContainer,
   params: {
@@ -501,6 +614,9 @@ export async function prepareCheckoutForCart(
     city?: string;
     shippingOptionId?: string;
     completeOrder?: boolean;
+    paymentMode?: "prepaid" | "cod_full" | "cod_advance";
+    advancePercent?: number;
+    gatewayUsed?: string;
   }
 ) {
   const query = container.resolve(ContainerRegistrationKeys.QUERY);
@@ -601,10 +717,72 @@ export async function prepareCheckoutForCart(
 
   const storefrontUrl =
     process.env.STOREFRONT_URL || "http://localhost:8000";
+  const finalCart = await getCartDetails(container, params.cartId);
+  const effectiveTotal = Number(
+    completedOrder?.total ?? finalCart?.total ?? finalCart?.subtotal ?? 0
+  );
+
+  let paymentPlan: PaymentPlanRecord | null = null;
+  if (params.paymentMode) {
+    const rawSettings = await getRawPaymentSettings(container);
+    const chosenPct =
+      params.advancePercent !== undefined
+        ? params.advancePercent
+        : Number(rawSettings.cod_advance_percent ?? 30);
+
+    paymentPlan = await saveOrderPaymentPlan(container, {
+      cartId: params.cartId,
+      orderId: completedOrder ? String(completedOrder.id) : null,
+      paymentMode: params.paymentMode,
+      advancePercent: chosenPct,
+      totalCop: effectiveTotal,
+      gatewayUsed: params.gatewayUsed,
+    });
+  } else if (completedOrder) {
+    const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+      raw: (sql: string, bindings?: unknown[]) => Promise<{ rows: PaymentPlanRecord[] }>;
+    };
+    const existingPlan = await pg.raw(
+      `SELECT cart_id, order_id, payment_mode, advance_percent, total_cop, paid_now_cop, collect_on_delivery_cop, gateway_used
+       FROM aura_payment_plans WHERE cart_id = ? LIMIT 1`,
+      [params.cartId]
+    );
+    if (existingPlan.rows[0]) {
+      await pg.raw(
+        `UPDATE aura_payment_plans SET order_id = ? WHERE cart_id = ?`,
+        [String(completedOrder.id), params.cartId]
+      );
+      paymentPlan = {
+        ...existingPlan.rows[0],
+        order_id: String(completedOrder.id),
+        advance_percent: Number(existingPlan.rows[0].advance_percent || 0),
+        total_cop: Number(existingPlan.rows[0].total_cop || 0),
+        paid_now_cop: Number(existingPlan.rows[0].paid_now_cop || 0),
+        collect_on_delivery_cop: Number(
+          existingPlan.rows[0].collect_on_delivery_cop || 0
+        ),
+      };
+    } else {
+      paymentPlan = await saveOrderPaymentPlan(container, {
+        cartId: params.cartId,
+        orderId: String(completedOrder.id),
+        paymentMode: "prepaid",
+        advancePercent: 100,
+        totalCop: effectiveTotal,
+        gatewayUsed: params.gatewayUsed,
+      });
+    }
+  }
+
+  const finalOrder:
+    | (Record<string, unknown> & { payment_plan: PaymentPlanRecord | null })
+    | null = completedOrder ? { ...completedOrder, payment_plan: paymentPlan } : null;
+
   return {
-    cart: await getCartDetails(container, params.cartId),
+    cart: finalCart,
     checkout_url: `${storefrontUrl}/checkout?cart_id=${params.cartId}`,
-    order: completedOrder,
+    order: finalOrder,
+    payment_plan: paymentPlan,
   };
 }
 
@@ -660,7 +838,14 @@ export async function getOrderSummary(
   return orders[0] || null;
 }
 
-export async function listAllOrders(container: MedusaContainer) {
+export async function listAllOrders(
+  container: MedusaContainer
+): Promise<
+  (Record<string, unknown> & {
+    payment_plan: Omit<PaymentPlanRecord, "cart_id" | "order_id"> | null;
+  })[]
+> {
+  await ensureDemoTables(container);
   const query = container.resolve(ContainerRegistrationKeys.QUERY);
   const { data } = await query.graph({
     entity: "order",
@@ -678,7 +863,52 @@ export async function listAllOrders(container: MedusaContainer) {
       "shipping_address.*",
     ],
   });
-  return (data as Record<string, unknown>[]).sort(
+
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{
+      rows: {
+        order_id: string | null;
+        payment_mode: string;
+        advance_percent: number;
+        total_cop: string | number;
+        paid_now_cop: string | number;
+        collect_on_delivery_cop: string | number;
+        gateway_used: string | null;
+      }[];
+    }>;
+  };
+  const planRows = await pg.raw(
+    `SELECT order_id, payment_mode, advance_percent, total_cop, paid_now_cop, collect_on_delivery_cop, gateway_used
+     FROM aura_payment_plans WHERE order_id IS NOT NULL`
+  );
+  const planByOrder = new Map<
+    string,
+    Omit<PaymentPlanRecord, "cart_id" | "order_id">
+  >(
+    planRows.rows.map((r) => [
+      String(r.order_id),
+      {
+        payment_mode:
+          r.payment_mode === "cod_full" || r.payment_mode === "cod_advance"
+            ? r.payment_mode
+            : "prepaid",
+        advance_percent: Number(r.advance_percent || 0),
+        total_cop: Number(r.total_cop || 0),
+        paid_now_cop: Number(r.paid_now_cop || 0),
+        collect_on_delivery_cop: Number(r.collect_on_delivery_cop || 0),
+        gateway_used: r.gateway_used || "pp_system_default",
+      },
+    ])
+  );
+
+  const enriched: (Record<string, unknown> & {
+    payment_plan: Omit<PaymentPlanRecord, "cart_id" | "order_id"> | null;
+  })[] = (data as Record<string, unknown>[]).map((o) => ({
+    ...o,
+    payment_plan: planByOrder.get(String(o.id)) || null,
+  }));
+
+  return enriched.sort(
     (a, b) =>
       new Date(String(b.created_at)).getTime() -
       new Date(String(a.created_at)).getTime()
@@ -1936,6 +2166,10 @@ export type BoldPaymentSettingsMasked = {
   has_webhook_secret: boolean;
   bold_payment_methods: string[];
   bold_callback_url: string;
+  cod_enabled: boolean;
+  cod_allow_full: boolean;
+  cod_allow_advance: boolean;
+  cod_advance_percent: number;
   webhook_endpoint: string;
   webhook_events: {
     id: number;
@@ -1955,6 +2189,10 @@ type RawPaymentRow = {
   bold_webhook_secret: string | null;
   bold_payment_methods: string[] | string | null;
   bold_callback_url: string | null;
+  cod_enabled?: boolean | null;
+  cod_allow_full?: boolean | null;
+  cod_allow_advance?: boolean | null;
+  cod_advance_percent?: number | null;
 };
 
 function maskSecret(val?: string | null): string | null {
@@ -1983,6 +2221,10 @@ async function getRawPaymentSettings(
     bold_webhook_secret: process.env.BOLD_WEBHOOK_SECRET || null,
     bold_payment_methods: ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"],
     bold_callback_url: "",
+    cod_enabled: true,
+    cod_allow_full: true,
+    cod_allow_advance: true,
+    cod_advance_percent: 30,
   };
 }
 
@@ -2029,6 +2271,13 @@ export async function getPaymentSettingsMasked(
     ),
     bold_payment_methods: methods,
     bold_callback_url: row.bold_callback_url || "",
+    cod_enabled: row.cod_enabled !== false,
+    cod_allow_full: row.cod_allow_full !== false,
+    cod_allow_advance: row.cod_allow_advance !== false,
+    cod_advance_percent: Math.min(
+      95,
+      Math.max(5, Math.round(Number(row.cod_advance_percent ?? 30)))
+    ),
     webhook_endpoint: `${backendUrl}/hooks/payment/bold`,
     webhook_events: eventsRes.rows,
   };
@@ -2043,6 +2292,10 @@ export async function savePaymentSettings(
     bold_webhook_secret?: string;
     bold_payment_methods?: string[];
     bold_callback_url?: string;
+    cod_enabled?: boolean;
+    cod_allow_full?: boolean;
+    cod_allow_advance?: boolean;
+    cod_advance_percent?: number;
     clear_keys?: boolean;
   }
 ) {
@@ -2059,9 +2312,21 @@ export async function savePaymentSettings(
       : existing.bold_webhook_secret;
 
   const nextProvider =
-    input.active_provider === "bold" ? "bold" : "pp_system_default";
+    input.active_provider !== undefined
+      ? input.active_provider === "bold"
+        ? "bold"
+        : "pp_system_default"
+      : existing.active_provider === "bold"
+        ? "bold"
+        : "pp_system_default";
   const nextEnv =
-    input.bold_environment === "production" ? "production" : "sandbox";
+    input.bold_environment !== undefined
+      ? input.bold_environment === "production"
+        ? "production"
+        : "sandbox"
+      : existing.bold_environment === "production"
+        ? "production"
+        : "sandbox";
   const nextMethods =
     input.bold_payment_methods?.length
       ? input.bold_payment_methods
@@ -2073,6 +2338,29 @@ export async function savePaymentSettings(
       ? input.bold_callback_url.trim()
       : existing.bold_callback_url || "";
 
+  const nextCodEnabled =
+    typeof input.cod_enabled === "boolean"
+      ? input.cod_enabled
+      : existing.cod_enabled !== false;
+  let nextCodFull =
+    typeof input.cod_allow_full === "boolean"
+      ? input.cod_allow_full
+      : existing.cod_allow_full !== false;
+  const nextCodAdvance =
+    typeof input.cod_allow_advance === "boolean"
+      ? input.cod_allow_advance
+      : existing.cod_allow_advance !== false;
+  if (nextCodEnabled && !nextCodFull && !nextCodAdvance) {
+    nextCodFull = true;
+  }
+  const nextCodPct =
+    typeof input.cod_advance_percent === "number"
+      ? Math.min(95, Math.max(5, Math.round(input.cod_advance_percent)))
+      : Math.min(
+          95,
+          Math.max(5, Math.round(Number(existing.cod_advance_percent ?? 30)))
+        );
+
   const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
     raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
   };
@@ -2080,9 +2368,11 @@ export async function savePaymentSettings(
   await pg.raw(
     `INSERT INTO aura_payment_settings (
        id, active_provider, bold_environment, bold_api_key, bold_webhook_secret,
-       bold_payment_methods, bold_callback_url, updated_at
+       bold_payment_methods, bold_callback_url,
+       cod_enabled, cod_allow_full, cod_allow_advance, cod_advance_percent,
+       updated_at
      )
-     VALUES ('default', ?, ?, ?, ?, ?::jsonb, ?, NOW())
+     VALUES ('default', ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, NOW())
      ON CONFLICT (id) DO UPDATE SET
        active_provider = EXCLUDED.active_provider,
        bold_environment = EXCLUDED.bold_environment,
@@ -2090,6 +2380,10 @@ export async function savePaymentSettings(
        bold_webhook_secret = EXCLUDED.bold_webhook_secret,
        bold_payment_methods = EXCLUDED.bold_payment_methods,
        bold_callback_url = EXCLUDED.bold_callback_url,
+       cod_enabled = EXCLUDED.cod_enabled,
+       cod_allow_full = EXCLUDED.cod_allow_full,
+       cod_allow_advance = EXCLUDED.cod_allow_advance,
+       cod_advance_percent = EXCLUDED.cod_advance_percent,
        updated_at = NOW()`,
     [
       nextProvider,
@@ -2098,6 +2392,10 @@ export async function savePaymentSettings(
       nextSecret,
       JSON.stringify(nextMethods),
       nextCallback,
+      nextCodEnabled,
+      nextCodFull,
+      nextCodAdvance,
+      nextCodPct,
     ]
   );
 
@@ -2160,7 +2458,11 @@ export async function testBoldConnection(
 export async function createBoldPaymentLinkForCart(
   container: MedusaContainer,
   cartId: string,
-  customDescription?: string
+  customDescription?: string,
+  options?: {
+    paymentMode?: "prepaid" | "cod_advance";
+    advancePercent?: number;
+  }
 ) {
   const existing = await getRawPaymentSettings(container);
   const apiKey = existing.bold_api_key?.trim();
@@ -2174,10 +2476,34 @@ export async function createBoldPaymentLinkForCart(
   if (!cart) {
     throw new Error(`Carrito no encontrado: ${cartId}`);
   }
-  const totalAmount = Math.round(Number(cart.total || cart.subtotal || 0));
-  if (totalAmount <= 0) {
+  const cartTotal = Math.round(Number(cart.total || cart.subtotal || 0));
+  if (cartTotal <= 0) {
     throw new Error("El monto del carrito debe ser mayor a 0 COP.");
   }
+
+  const isCodAdvance = options?.paymentMode === "cod_advance";
+  const pct = isCodAdvance
+    ? Math.min(
+        95,
+        Math.max(
+          5,
+          Math.round(
+            Number(options?.advancePercent ?? existing.cod_advance_percent ?? 30)
+          )
+        )
+      )
+    : 100;
+  const chargeAmount = isCodAdvance
+    ? Math.round((cartTotal * pct) / 100)
+    : cartTotal;
+
+  const plan = await saveOrderPaymentPlan(container, {
+    cartId,
+    paymentMode: isCodAdvance ? "cod_advance" : "prepaid",
+    advancePercent: pct,
+    totalCop: cartTotal,
+    gatewayUsed: "bold",
+  });
 
   const methods = Array.isArray(existing.bold_payment_methods)
     ? existing.bold_payment_methods
@@ -2187,11 +2513,14 @@ export async function createBoldPaymentLinkForCart(
     amount_type: "CLOSE",
     amount: {
       currency: "COP",
-      total_amount: totalAmount,
+      total_amount: chargeAmount,
       tip_amount: 0,
     },
     description:
-      customDescription || `Aura Jewelry - Pedido carrito ${cartId}`,
+      customDescription ||
+      (isCodAdvance
+        ? `Aura Jewelry - Anticipo ${pct}% Contra Entrega (${cartId})`
+        : `Aura Jewelry - Pedido carrito ${cartId}`),
     payment_methods: methods,
   };
 
@@ -2225,7 +2554,9 @@ export async function createBoldPaymentLinkForCart(
   return {
     ok: true,
     cart_id: cartId,
-    amount_cop: totalAmount,
+    amount_cop: chargeAmount,
+    total_cop: cartTotal,
+    payment_plan: plan,
     payment_link: linkPayload.payment_link || null,
     url: linkPayload.url || linkPayload.payment_link_url || null,
     raw: data,

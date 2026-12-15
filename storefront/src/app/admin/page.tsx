@@ -9,6 +9,7 @@ import {
   DemoPromotion,
   formatCop,
   MEDUSA_BACKEND_URL,
+  PaymentPlanRecord,
   resolveImageUrl,
   RichProduct,
   sendAbandonedHeartbeat,
@@ -57,6 +58,7 @@ type OverviewData = {
     email: string;
     total: number;
     created_at: string;
+    payment_plan?: PaymentPlanRecord | null;
   }[];
   leads: {
     id: string;
@@ -157,6 +159,12 @@ export default function AdminDashboardPage() {
   } | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
+  // Estado Pago Contra Entrega (COD 100% o anticipo %)
+  const [codEnabledDraft, setCodEnabledDraft] = useState(true);
+  const [codAllowFullDraft, setCodAllowFullDraft] = useState(true);
+  const [codAllowAdvanceDraft, setCodAllowAdvanceDraft] = useState(true);
+  const [codAdvancePercentDraft, setCodAdvancePercentDraft] = useState("30");
+
   // Estado editor de descripción y SEO On-Page
   const [editingDescProduct, setEditingDescProduct] =
     useState<RichProduct | null>(null);
@@ -196,6 +204,10 @@ export default function AdminDashboardPage() {
               : ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"]
           );
           setBoldCallbackDraft(s.bold_callback_url || "");
+          setCodEnabledDraft(s.cod_enabled !== false);
+          setCodAllowFullDraft(s.cod_allow_full !== false);
+          setCodAllowAdvanceDraft(s.cod_allow_advance !== false);
+          setCodAdvancePercentDraft(String(s.cod_advance_percent ?? 30));
         }
       }
 
@@ -537,6 +549,10 @@ export default function AdminDashboardPage() {
     setBoldTestResult(null);
     setStatusMsg(null);
     try {
+      const pctParsed = Math.min(
+        95,
+        Math.max(5, Math.round(Number(codAdvancePercentDraft) || 30))
+      );
       const payload: Record<string, unknown> = {
         active_provider: activeProviderDraft,
         bold_environment: boldEnvDraft,
@@ -544,6 +560,10 @@ export default function AdminDashboardPage() {
           ? boldMethodsDraft
           : ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"],
         bold_callback_url: boldCallbackDraft.trim(),
+        cod_enabled: codEnabledDraft,
+        cod_allow_full: codAllowFullDraft,
+        cod_allow_advance: codAllowAdvanceDraft,
+        cod_advance_percent: pctParsed,
       };
       if (boldApiKeyInput.trim()) {
         payload.bold_api_key = boldApiKeyInput.trim();
@@ -721,7 +741,7 @@ export default function AdminDashboardPage() {
             ["promotions", "Promociones y cupones"],
             ["upsell", "Upsell (Manual / Auto)"],
             ["abandoned", "Carritos abandonados"],
-            ["payments", "Pagos y Bold"],
+            ["payments", "Pagos y Contra Entrega"],
             ["orders", "Pedidos y leads"],
             ["chats", "Conversaciones WhatsApp"],
             ["sync", "CSV y Google Sheets"],
@@ -1752,6 +1772,101 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
 
+              <div className="space-y-3 border-t border-sandBorder pt-4">
+                <div>
+                  <h3 className="font-serif text-xl font-semibold text-ink">
+                    Pago Contra Entrega en Colombia
+                  </h3>
+                  <p className="text-xs text-inkMuted mt-0.5">
+                    Permite al cliente pagar el 100% al recibir o asegurar su pedido adelantando un porcentaje.
+                  </p>
+                </div>
+
+                <label className="min-h-[44px] flex items-center gap-2.5 p-3 rounded-md border border-sandBorder bg-ivory cursor-pointer text-sm font-semibold text-ink">
+                  <input
+                    type="checkbox"
+                    checked={codEnabledDraft}
+                    onChange={(e) => setCodEnabledDraft(e.target.checked)}
+                    className="accent-[#8B6720]"
+                  />
+                  <span>Habilitar Pago Contra Entrega en el Checkout</span>
+                </label>
+
+                {codEnabledDraft && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="min-h-[52px] flex items-start gap-2.5 p-3 rounded-md border border-sandBorder bg-white cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={codAllowFullDraft}
+                        onChange={(e) => setCodAllowFullDraft(e.target.checked)}
+                        className="mt-1 accent-[#8B6720]"
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-ink">
+                          Permitir pago 100% al recibir
+                        </span>
+                        <span className="block text-xs text-inkMuted">
+                          El cliente paga el total completo cuando llega el mensajero.
+                        </span>
+                      </span>
+                    </label>
+
+                    <label className="min-h-[52px] flex items-start gap-2.5 p-3 rounded-md border border-sandBorder bg-white cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={codAllowAdvanceDraft}
+                        onChange={(e) => setCodAllowAdvanceDraft(e.target.checked)}
+                        className="mt-1 accent-[#8B6720]"
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-ink">
+                          Permitir adelantar un %
+                        </span>
+                        <span className="block text-xs text-inkMuted">
+                          Cobra un anticipo inicial (Bold o Demo) y el resto al entregar.
+                        </span>
+                      </span>
+                    </label>
+
+                    {codAllowAdvanceDraft && (
+                      <div className="sm:col-span-2 p-3 rounded-md bg-sand/70 border border-sandBorder flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <label
+                            htmlFor="cod-advance-pct"
+                            className="block text-xs font-semibold text-ink"
+                          >
+                            Porcentaje de anticipo requerido (%)
+                          </label>
+                          <span className="block text-xs text-inkMuted">
+                            Ejemplo sobre $ 200.000 COP: anticipo{" "}
+                            {formatCop(
+                              Math.round(
+                                (200000 *
+                                  Math.min(
+                                    95,
+                                    Math.max(5, Number(codAdvancePercentDraft) || 30)
+                                  )) /
+                                  100
+                              )
+                            )}{" "}
+                            hoy y saldo contra entrega.
+                          </span>
+                        </div>
+                        <input
+                          id="cod-advance-pct"
+                          type="number"
+                          min={5}
+                          max={95}
+                          value={codAdvancePercentDraft}
+                          onChange={(e) => setCodAdvancePercentDraft(e.target.value)}
+                          className="aura-input w-24 text-center font-semibold"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {boldTestResult && (
                 <div
                   role="status"
@@ -1870,11 +1985,22 @@ export default function AdminDashboardPage() {
               <ul className="divide-y divide-sandBorder text-sm">
                 {data.orders.map((o) => (
                   <li key={o.id} className="py-3 flex justify-between gap-4">
-                    <div>
+                    <div className="space-y-0.5">
                       <p className="font-semibold text-ink">
                         Pedido #{o.display_id} · {o.status}
                       </p>
                       <p className="text-xs text-inkMuted">{o.email}</p>
+                      {o.payment_plan?.payment_mode === "cod_full" && (
+                        <p className="text-xs font-semibold text-goldDark">
+                          Contra entrega 100% · Cobrar {formatCop(o.payment_plan.collect_on_delivery_cop)} al entregar
+                        </p>
+                      )}
+                      {o.payment_plan?.payment_mode === "cod_advance" && (
+                        <p className="text-xs font-semibold text-goldDark">
+                          Anticipo {o.payment_plan.advance_percent}% ({formatCop(o.payment_plan.paid_now_cop)}) · Cobrar{" "}
+                          {formatCop(o.payment_plan.collect_on_delivery_cop)} al entregar
+                        </p>
+                      )}
                     </div>
                     <span className="font-bold text-ink">
                       {formatCop(o.total)}
