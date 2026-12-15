@@ -28,6 +28,8 @@ export type RichProduct = {
   title: string;
   subtitle: string;
   description: string;
+  seo_title?: string;
+  seo_description?: string;
   category: string;
   category_handle: string;
   material: string;
@@ -401,5 +403,30 @@ export async function createBoldPaymentLink(params: {
     );
   }
   return data;
+}
+
+export function buildProductSeoSuggestion(product: RichProduct): {
+  description: string;
+  seoTitle: string;
+  seoDescription: string;
+} {
+  const mat = product.material?.trim() || "acabado premium";
+  const col = product.color?.trim() ? ` en tono ${product.color.toLowerCase()}` : "";
+  const cat = product.category?.trim() || "Joyería";
+  const priceText = formatCop(product.min_price_cop);
+
+  const description =
+    product.description?.trim() ||
+    `${product.title} de la colección ${cat} de Aura Jewelry, elaborado en ${mat}${col}. Pieza versátil ideal para uso diario o regalo especial, con asesoría personalizada por WhatsApp y envío en Colombia.`;
+
+  const rawTitle = `${product.title} | Aura Jewelry Colombia`;
+  const seoTitle =
+    rawTitle.length <= 60 ? rawTitle : `${product.title.slice(0, 44).trim()} | Aura Jewelry`;
+
+  const rawMeta = `Compra ${product.title} en ${mat} desde ${priceText}. ${cat} en Aura Jewelry Colombia con envío nacional y asesoría por WhatsApp.`;
+  const seoDescription =
+    rawMeta.length <= 155 ? rawMeta : `${rawMeta.slice(0, 152).trim()}...`;
+
+  return { description, seoTitle, seoDescription };
 }
 

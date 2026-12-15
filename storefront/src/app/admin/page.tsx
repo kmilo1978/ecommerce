@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   BoldPaymentSettingsMasked,
+  buildProductSeoSuggestion,
   createOrAddCart,
   DemoPromotion,
   formatCop,
@@ -155,6 +156,15 @@ export default function AdminDashboardPage() {
     message: string;
   } | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  // Estado editor de descripción y SEO On-Page
+  const [editingDescProduct, setEditingDescProduct] =
+    useState<RichProduct | null>(null);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [descDraft, setDescDraft] = useState("");
+  const [seoTitleDraft, setSeoTitleDraft] = useState("");
+  const [seoDescDraft, setSeoDescDraft] = useState("");
+  const [savingDesc, setSavingDesc] = useState(false);
 
   const loadOverview = useCallback(async (targetUpsellCat?: string) => {
     setLoading(true);
@@ -319,6 +329,72 @@ export default function AdminDashboardPage() {
       );
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const handleOpenDescEditor = (product: RichProduct) => {
+    setEditingDescProduct(product);
+    setTitleDraft(product.title || "");
+    setDescDraft(product.description || "");
+    setSeoTitleDraft(product.seo_title || "");
+    setSeoDescDraft(product.seo_description || "");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 180, behavior: "smooth" });
+    }
+  };
+
+  const handleAutoGenerateSeo = () => {
+    if (!editingDescProduct) return;
+    const suggestion = buildProductSeoSuggestion({
+      ...editingDescProduct,
+      title: titleDraft || editingDescProduct.title,
+      description: descDraft,
+    });
+    if (!descDraft.trim()) {
+      setDescDraft(suggestion.description);
+    }
+    setSeoTitleDraft(suggestion.seoTitle);
+    setSeoDescDraft(suggestion.seoDescription);
+  };
+
+  const handleSaveDescriptionSeo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDescProduct) return;
+    setSavingDesc(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/products/${editingDescProduct.id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: titleDraft.trim() || editingDescProduct.title,
+            description: descDraft.trim(),
+            seo_title: seoTitleDraft.trim(),
+            seo_description: seoDescDraft.trim(),
+          }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(
+          json.message || "No fue posible guardar la descripción y SEO."
+        );
+      }
+      setStatusMsg(
+        `Descripción y metadatos SEO guardados para "${titleDraft.trim() || editingDescProduct.title}". Ya se reflejan en la ficha del producto y vista previa.`
+      );
+      setEditingDescProduct(null);
+      await loadOverview();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error
+          ? err.message
+          : "Error guardando descripción y SEO."
+      );
+    } finally {
+      setSavingDesc(false);
     }
   };
 
@@ -695,108 +771,253 @@ export default function AdminDashboardPage() {
 
       {/* Pestaña Catálogo */}
       {!loading && !error && data && tab === "catalog" && (
-        <div className="overflow-x-auto bg-white border border-sandBorder rounded-lg">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="bg-ivory border-b border-sandBorder text-xs text-inkMuted">
-                <th className="p-3 font-semibold">Pieza</th>
-                <th className="p-3 font-semibold">SKU / Variante</th>
-                <th className="p-3 font-semibold">Precio COP (Demo)</th>
-                <th className="p-3 font-semibold">Inventario simulado</th>
-                <th className="p-3 font-semibold">URL imagen principal</th>
-                <th className="p-3 font-semibold">Acción</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-sandBorder">
-              {data.products.flatMap((p) =>
-                p.variants.map((v) => {
-                  const draft = editingDraft[v.id] || {
-                    priceCop: String(v.price_cop),
-                    inventoryQty: String(v.inventory_qty),
-                    imageUrl: p.images[0] || "",
-                  };
-                  return (
-                    <tr key={v.id} className="align-middle">
-                      <td className="p-3">
-                        <div className="flex items-center gap-3 min-w-[200px]">
-                          <img
-                            src={resolveImageUrl(p.images[0] || p.thumbnail)}
-                            alt={p.title}
-                            className="w-12 h-12 rounded object-cover border border-sandBorder shrink-0"
-                          />
-                          <div>
-                            <p className="font-semibold text-ink">{p.title}</p>
-                            <p className="text-xs text-inkMuted">{p.category}</p>
+        <div className="space-y-6">
+          {editingDescProduct && (
+            <form
+              onSubmit={handleSaveDescriptionSeo}
+              className="bg-white border-2 border-gold rounded-lg p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sandBorder pb-3">
+                <div>
+                  <h2 className="font-serif text-2xl font-semibold text-ink">
+                    Editar descripción y SEO On-Page
+                  </h2>
+                  <p className="text-xs text-inkMuted">
+                    Producto: <span className="font-semibold text-ink">{editingDescProduct.title}</span> ({editingDescProduct.category})
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleAutoGenerateSeo}
+                    className="min-h-[44px] px-4 rounded-md bg-gold text-white text-xs font-semibold hover:bg-goldDark"
+                  >
+                    Auto-generar sugerencia SEO y descripción
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingDescProduct(null)}
+                    className="min-h-[44px] px-4 rounded-md border border-sandBorder bg-ivory text-xs font-semibold text-ink hover:bg-sand"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-7 space-y-4">
+                  <div>
+                    <label htmlFor="edit-prod-title" className="block text-xs font-semibold text-ink mb-1">
+                      Nombre del producto
+                    </label>
+                    <input
+                      id="edit-prod-title"
+                      type="text"
+                      required
+                      value={titleDraft}
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                      className="aura-input"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="edit-prod-desc" className="block text-xs font-semibold text-ink mb-1">
+                      Descripción visible en la página del producto
+                    </label>
+                    <textarea
+                      id="edit-prod-desc"
+                      rows={4}
+                      placeholder="Describe materiales, medidas, estilo y ocasión de uso en español claro..."
+                      value={descDraft}
+                      onChange={(e) => setDescDraft(e.target.value)}
+                      className="aura-input"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-xs mb-1">
+                      <label htmlFor="edit-seo-title" className="font-semibold text-ink">
+                        Título SEO (para Google y WhatsApp)
+                      </label>
+                      <span className={seoTitleDraft.length > 60 ? "text-red-700 font-semibold" : "text-inkMuted"}>
+                        {seoTitleDraft.length} / 60 caracteres
+                      </span>
+                    </div>
+                    <input
+                      id="edit-seo-title"
+                      type="text"
+                      placeholder="Ej: Pulsera 7 Chakras Piedra Natural | Aura Jewelry Colombia"
+                      value={seoTitleDraft}
+                      onChange={(e) => setSeoTitleDraft(e.target.value)}
+                      className="aura-input"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-xs mb-1">
+                      <label htmlFor="edit-seo-desc" className="font-semibold text-ink">
+                        Meta Description SEO (resumen en buscadores y vista previa)
+                      </label>
+                      <span className={seoDescDraft.length > 155 ? "text-red-700 font-semibold" : "text-inkMuted"}>
+                        {seoDescDraft.length} / 155 caracteres
+                      </span>
+                    </div>
+                    <textarea
+                      id="edit-seo-desc"
+                      rows={2}
+                      placeholder="Ej: Compra Pulsera 7 Chakras desde $ 149.000 COP. Envío en Colombia y asesoría por WhatsApp."
+                      value={seoDescDraft}
+                      onChange={(e) => setSeoDescDraft(e.target.value)}
+                      className="aura-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="lg:col-span-5 space-y-4">
+                  <div className="p-4 rounded-lg bg-ivory border border-sandBorder space-y-2">
+                    <p className="text-xs font-semibold text-goldDark">
+                      Vista previa en Google y WhatsApp
+                    </p>
+                    <p className="text-xs text-green-800 font-mono truncate">
+                      aurajewelry.co/productos/{editingDescProduct.handle}
+                    </p>
+                    <p className="text-base font-semibold text-blue-900 leading-snug">
+                      {seoTitleDraft.trim() || `${titleDraft || editingDescProduct.title} | Aura Jewelry Colombia`}
+                    </p>
+                    <p className="text-xs text-inkMuted leading-relaxed">
+                      {seoDescDraft.trim() || descDraft.trim() || "Agrega una meta description para controlar el resumen visible cuando compartan este producto."}
+                    </p>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingDesc}
+                    className="w-full min-h-[44px] px-5 rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted disabled:opacity-50"
+                  >
+                    {savingDesc ? "Guardando en Medusa..." : "Guardar descripción y SEO"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          <div className="overflow-x-auto bg-white border border-sandBorder rounded-lg">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="bg-ivory border-b border-sandBorder text-xs text-inkMuted">
+                  <th className="p-3 font-semibold">Pieza y descripción</th>
+                  <th className="p-3 font-semibold">SKU / Variante</th>
+                  <th className="p-3 font-semibold">Precio COP (Demo)</th>
+                  <th className="p-3 font-semibold">Inventario simulado</th>
+                  <th className="p-3 font-semibold">URL imagen principal</th>
+                  <th className="p-3 font-semibold">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-sandBorder">
+                {data.products.flatMap((p) =>
+                  p.variants.map((v, vIdx) => {
+                    const draft = editingDraft[v.id] || {
+                      priceCop: String(v.price_cop),
+                      inventoryQty: String(v.inventory_qty),
+                      imageUrl: p.images[0] || "",
+                    };
+                    return (
+                      <tr key={v.id} className="align-middle">
+                        <td className="p-3">
+                          <div className="flex items-center gap-3 min-w-[230px]">
+                            <img
+                              src={resolveImageUrl(p.images[0] || p.thumbnail)}
+                              alt={p.title}
+                              className="w-12 h-12 rounded object-cover border border-sandBorder shrink-0"
+                            />
+                            <div>
+                              <p className="font-semibold text-ink">{p.title}</p>
+                              <p className="text-xs text-inkMuted">{p.category}</p>
+                              <p className="text-xs text-inkMuted line-clamp-1 max-w-[220px]">
+                                {p.description ? p.description : "Sin descripción"}
+                              </p>
+                            </div>
                           </div>
-                        </div>
-                      </td>
-                      <td className="p-3">
-                        <p className="font-mono text-xs font-semibold text-ink">
-                          {v.sku}
-                        </p>
-                        <p className="text-xs text-inkMuted">{v.title}</p>
-                      </td>
-                      <td className="p-3">
-                        <input
-                          type="number"
-                          aria-label={`Precio COP de ${p.title} ${v.title}`}
-                          value={draft.priceCop}
-                          onChange={(e) =>
-                            setEditingDraft((prev) => ({
-                              ...prev,
-                              [v.id]: { ...draft, priceCop: e.target.value },
-                            }))
-                          }
-                          className="aura-input w-32"
-                        />
-                      </td>
-                      <td className="p-3">
-                        <input
-                          type="number"
-                          aria-label={`Inventario de ${p.title} ${v.title}`}
-                          value={draft.inventoryQty}
-                          onChange={(e) =>
-                            setEditingDraft((prev) => ({
-                              ...prev,
-                              [v.id]: {
-                                ...draft,
-                                inventoryQty: e.target.value,
-                              },
-                            }))
-                          }
-                          className="aura-input w-24"
-                        />
-                      </td>
-                      <td className="p-3">
-                        <input
-                          type="text"
-                          aria-label={`URL imagen de ${p.title}`}
-                          value={draft.imageUrl}
-                          onChange={(e) =>
-                            setEditingDraft((prev) => ({
-                              ...prev,
-                              [v.id]: { ...draft, imageUrl: e.target.value },
-                            }))
-                          }
-                          className="aura-input min-w-[210px] text-xs"
-                        />
-                      </td>
-                      <td className="p-3">
-                        <button
-                          type="button"
-                          disabled={savingId === v.id}
-                          onClick={() => void handleSaveVariant(p.id, v.id)}
-                          className="min-h-[44px] px-4 rounded-md bg-ink text-ivory text-xs font-semibold hover:bg-inkMuted disabled:opacity-50 whitespace-nowrap"
-                        >
-                          {savingId === v.id ? "Guardando..." : "Guardar"}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        </td>
+                        <td className="p-3">
+                          <p className="font-mono text-xs font-semibold text-ink">
+                            {v.sku}
+                          </p>
+                          <p className="text-xs text-inkMuted">{v.title}</p>
+                        </td>
+                        <td className="p-3">
+                          <input
+                            type="number"
+                            aria-label={`Precio COP de ${p.title} ${v.title}`}
+                            value={draft.priceCop}
+                            onChange={(e) =>
+                              setEditingDraft((prev) => ({
+                                ...prev,
+                                [v.id]: { ...draft, priceCop: e.target.value },
+                              }))
+                            }
+                            className="aura-input w-32"
+                          />
+                        </td>
+                        <td className="p-3">
+                          <input
+                            type="number"
+                            aria-label={`Inventario de ${p.title} ${v.title}`}
+                            value={draft.inventoryQty}
+                            onChange={(e) =>
+                              setEditingDraft((prev) => ({
+                                ...prev,
+                                [v.id]: {
+                                  ...draft,
+                                  inventoryQty: e.target.value,
+                                },
+                              }))
+                            }
+                            className="aura-input w-24"
+                          />
+                        </td>
+                        <td className="p-3">
+                          <input
+                            type="text"
+                            aria-label={`URL imagen de ${p.title}`}
+                            value={draft.imageUrl}
+                            onChange={(e) =>
+                              setEditingDraft((prev) => ({
+                                ...prev,
+                                [v.id]: { ...draft, imageUrl: e.target.value },
+                              }))
+                            }
+                            className="aura-input min-w-[210px] text-xs"
+                          />
+                        </td>
+                        <td className="p-3">
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={savingId === v.id}
+                              onClick={() => void handleSaveVariant(p.id, v.id)}
+                              className="min-h-[44px] px-4 rounded-md bg-ink text-ivory text-xs font-semibold hover:bg-inkMuted disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {savingId === v.id ? "Guardando..." : "Guardar"}
+                            </button>
+                            {vIdx === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenDescEditor(p)}
+                                className="min-h-[44px] px-3 rounded-md border border-sandBorder bg-ivory text-xs font-semibold text-ink hover:bg-sand whitespace-nowrap"
+                              >
+                                {p.description ? "Editar descripción / SEO" : "Agregar descripción"}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

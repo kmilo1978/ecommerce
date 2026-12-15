@@ -44,6 +44,8 @@ export type RichProduct = {
   title: string;
   subtitle: string;
   description: string;
+  seo_title?: string;
+  seo_description?: string;
   category: string;
   category_handle: string;
   material: string;
@@ -301,6 +303,8 @@ export async function getRichCatalog(
         title: String(p.title || ""),
         subtitle: String(p.subtitle || ""),
         description: String(p.description || ""),
+        seo_title: String(meta.seo_title || ""),
+        seo_description: String(meta.seo_description || ""),
         category: primaryCat.name,
         category_handle: primaryCat.handle,
         material: String(meta.material || ""),
@@ -775,6 +779,9 @@ export async function updateCatalogProductDemo(
     productId: string;
     variantId: string;
     title?: string;
+    description?: string;
+    seoTitle?: string;
+    seoDescription?: string;
     priceCop?: number;
     inventoryQty?: number;
     inventoryItemId?: string;
@@ -782,9 +789,44 @@ export async function updateCatalogProductDemo(
     imageUrl?: string;
   }
 ) {
-  if (input.title || input.imageUrl) {
+  const hasProductUpdate =
+    typeof input.title === "string" ||
+    typeof input.description === "string" ||
+    typeof input.seoTitle === "string" ||
+    typeof input.seoDescription === "string" ||
+    Boolean(input.imageUrl);
+
+  if (hasProductUpdate) {
     const updateData: Record<string, unknown> = { id: input.productId };
-    if (input.title) updateData.title = input.title;
+    if (typeof input.title === "string" && input.title.trim()) {
+      updateData.title = input.title.trim();
+    }
+    if (typeof input.description === "string") {
+      updateData.description = input.description;
+    }
+    if (
+      typeof input.seoTitle === "string" ||
+      typeof input.seoDescription === "string"
+    ) {
+      const query = container.resolve(ContainerRegistrationKeys.QUERY);
+      const { data: existingRows } = await query.graph({
+        entity: "product",
+        fields: ["id", "metadata"],
+        filters: { id: input.productId },
+      });
+      const currentMeta =
+        ((existingRows as { metadata?: Record<string, unknown> }[])[0]
+          ?.metadata as Record<string, unknown>) || {};
+      updateData.metadata = {
+        ...currentMeta,
+        ...(typeof input.seoTitle === "string"
+          ? { seo_title: input.seoTitle.trim() }
+          : {}),
+        ...(typeof input.seoDescription === "string"
+          ? { seo_description: input.seoDescription.trim() }
+          : {}),
+      };
+    }
     if (input.imageUrl) {
       updateData.thumbnail = input.imageUrl;
       updateData.images = [{ url: input.imageUrl }];
