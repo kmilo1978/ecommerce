@@ -12,6 +12,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     title?: string;
     size?: string;
     color?: string;
+    audience?: string;
     sku?: string;
     price_cop?: number;
     inventory_qty?: number;
@@ -30,6 +31,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
       title: body.title,
       size: body.size,
       color: body.color,
+      audience: body.audience,
       sku: body.sku,
       priceCop: body.price_cop,
       inventoryQty:
@@ -63,6 +65,7 @@ export async function PATCH(req: MedusaRequest, res: MedusaResponse) {
     variant_title?: string;
     color?: string;
     size?: string;
+    audience?: string;
     price_cop?: number;
     inventory_qty?: number;
   };
@@ -88,6 +91,7 @@ export async function PATCH(req: MedusaRequest, res: MedusaResponse) {
     variantTitle: body.variant_title,
     variantColor: body.color,
     variantSize: body.size,
+    variantAudience: body.audience,
     priceCop:
       typeof body.price_cop === "number" ? body.price_cop : undefined,
     inventoryQty:

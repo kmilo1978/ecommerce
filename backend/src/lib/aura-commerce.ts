@@ -6,6 +6,13 @@ import {
   PromotionActions,
 } from "@medusajs/framework/utils";
 import {
+  getWhatsAppAlertSettings,
+  listFlashSales,
+  listShippingZones,
+  triggerWhatsAppAlert,
+  upsertCustomerAccount,
+} from "./aura-suite";
+import {
   addShippingMethodToCartWorkflow,
   addToCartWorkflow,
   completeCartWorkflow,
@@ -35,6 +42,7 @@ export type RichVariant = {
   sku: string;
   color: string;
   size?: string;
+  audience?: string;
   price_cop: number;
   compare_at_price_cop: number | null;
   price_usd: number | null;
@@ -331,6 +339,7 @@ export async function getRichCatalog(
           sku: String(v.sku || ""),
           color: String(vMeta.color || meta.color || v.title || ""),
           size: String(vMeta.size || ""),
+          audience: String(vMeta.audience || ""),
           price_cop: priceCop,
           compare_at_price_cop: compareCop,
           price_usd: usdObj ? Number(usdObj.amount) : null,
@@ -741,6 +750,22 @@ export async function prepareCheckoutForCart(
     completedOrder = (orders as Record<string, unknown>[])[0] || null;
     if (completedOrder) {
       await markCartRecovered(container, params.cartId);
+      const custEmail = String(completedOrder.email || params.email || "");
+      if (custEmail) {
+        await upsertCustomerAccount(container, {
+          name:
+            `${params.firstName || ""} ${params.lastName || ""}`.trim() ||
+            "Cliente Aura",
+          email: custEmail,
+          phone: params.phone,
+          city: params.city,
+          address_1: params.address1,
+        }).catch(() => {});
+      }
+      await triggerWhatsAppAlert(container, {
+        eventType: "new_order",
+        message: `Nuevo pedido #${completedOrder.display_id} (${custEmail}) por ${formatCop(Number(completedOrder.total || 0))} COP.`,
+      }).catch(() => {});
     }
   }
 
@@ -1044,6 +1069,7 @@ export async function updateCatalogProductDemo(
     variantTitle?: string;
     variantColor?: string;
     variantSize?: string;
+    variantAudience?: string;
     priceCop?: number;
     inventoryQty?: number;
     inventoryItemId?: string;
@@ -1102,7 +1128,8 @@ export async function updateCatalogProductDemo(
     (typeof input.priceCop === "number" && input.priceCop > 0) ||
     typeof input.variantTitle === "string" ||
     typeof input.variantColor === "string" ||
-    typeof input.variantSize === "string";
+    typeof input.variantSize === "string" ||
+    typeof input.variantAudience === "string";
 
   if (hasVariantUpdate) {
     const variantPatch: Record<string, unknown> = { id: input.variantId };
@@ -1114,7 +1141,8 @@ export async function updateCatalogProductDemo(
     }
     if (
       typeof input.variantColor === "string" ||
-      typeof input.variantSize === "string"
+      typeof input.variantSize === "string" ||
+      typeof input.variantAudience === "string"
     ) {
       const query = container.resolve(ContainerRegistrationKeys.QUERY);
       const { data: vRows } = await query.graph({
@@ -1132,6 +1160,9 @@ export async function updateCatalogProductDemo(
           : {}),
         ...(typeof input.variantSize === "string"
           ? { size: input.variantSize.trim() }
+          : {}),
+        ...(typeof input.variantAudience === "string"
+          ? { audience: input.variantAudience.trim() }
           : {}),
       };
     }
@@ -1171,6 +1202,14 @@ export async function updateCatalogProductDemo(
         ],
       },
     });
+
+    const alertCfg = await getWhatsAppAlertSettings(container).catch(() => null);
+    if (alertCfg && input.inventoryQty <= alertCfg.low_stock_threshold) {
+      await triggerWhatsAppAlert(container, {
+        eventType: "low_stock",
+        message: `Alerta de stock bajo: variante ${input.variantId} del producto ${input.productId} quedó en ${input.inventoryQty} unidades (umbral: ${alertCfg.low_stock_threshold}).`,
+      }).catch(() => {});
+    }
   }
 }
 
@@ -1343,6 +1382,7 @@ export async function addProductVariantDemo(
     title?: string;
     size?: string;
     color?: string;
+    audience?: string;
     sku?: string;
     priceCop: number;
     inventoryQty?: number;
@@ -1381,11 +1421,11 @@ export async function addProductVariantDemo(
 
   const sizeClean = input.size?.trim() || "";
   const colorClean = input.color?.trim() || "";
+  const audienceClean = input.audience?.trim() || "";
   const computedTitle =
     input.title?.trim() ||
-    (colorClean && sizeClean
-      ? `${colorClean} · ${sizeClean}`
-      : sizeClean || colorClean || "Personalizada");
+    [colorClean, sizeClean, audienceClean].filter(Boolean).join(" · ") ||
+    "Personalizada";
 
   const baseSku =
     String(prod.metadata?.base_sku || prod.variants?.[0]?.sku || "AURA")
@@ -1473,6 +1513,7 @@ export async function addProductVariantDemo(
           metadata: {
             color: colorClean,
             size: sizeClean,
+            audience: audienceClean,
             simulated_demo_data: true,
           },
         },
@@ -3148,12 +3189,15 @@ export async function createBoldPaymentLinkForCart(
 }
 
 export async function getLiveAgentFeaturesSummary(container: MedusaContainer) {
-  const [paySettings, promos, upsellData, catalog] = await Promise.all([
-    getPaymentSettingsMasked(container),
-    listDemoPromotions(container),
-    listUpsellRules(container),
-    getRichCatalog(container),
-  ]);
+  const [paySettings, promos, upsellData, catalog, shippingZones, flashSales] =
+    await Promise.all([
+      getPaymentSettingsMasked(container),
+      listDemoPromotions(container),
+      listUpsellRules(container),
+      getRichCatalog(container),
+      listShippingZones(container, true),
+      listFlashSales(container, true),
+    ]);
 
   const activePromos = promos.filter((p) => p.status === "active");
   const manualUpsellCategories = upsellData.rules
@@ -3186,10 +3230,18 @@ export async function getLiveAgentFeaturesSummary(container: MedusaContainer) {
     activePromos.length
       ? `Cupones activos hoy: ${activePromos.map((p) => `${p.code} (${p.discount_type === "percentage" ? `${p.value}%` : formatCop(p.value)})`).join(", ")}.`
       : `Sin cupones activos en este momento.`,
+    flashSales.length
+      ? `Flash Sales activas: ${flashSales.map((f) => `${f.title} (-${f.discount_percent}%)`).join(", ")}.`
+      : ``,
+    shippingZones.length
+      ? `Zonas de envío Colombia: ${shippingZones.map((z) => `${z.name} (${formatCop(z.rate_cop)})`).join(", ")}.`
+      : ``,
     manualUpsellCategories.length
       ? `Upsell con curaduría manual activa en: ${manualUpsellCategories.join(", ")}. Consulta get_cart_upsell al armar carrito.`
       : `Upsell automático activo por categoría. Consulta get_cart_upsell al armar carrito.`,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   return {
     synced_at: new Date().toISOString(),
@@ -3210,6 +3262,8 @@ export async function getLiveAgentFeaturesSummary(container: MedusaContainer) {
       },
     },
     active_promotions: activePromos,
+    flash_sales: flashSales,
+    shipping_zones: shippingZones,
     upsell_rules: upsellData.rules.map((r) => ({
       category_handle: r.category_handle,
       category_name: r.category_name,

@@ -4,13 +4,20 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   fetchAuraCatalog,
+  fetchProductReviews,
+  fetchStoreFlashSales,
+  FlashSale,
   formatCop,
+  ProductReview,
   resolveImageUrl,
   RichProduct,
   RichVariant,
+  submitProductReview,
+  trackStorePixelEvent,
 } from "@/lib/medusa";
 import { useCart } from "@/components/CartContext";
 import { ImageZoomModal } from "@/components/ImageZoomModal";
+import { FlashSaleBanner } from "@/components/FlashSaleBanner";
 
 export function ProductDetailClient({
   handle,
@@ -39,6 +46,14 @@ export function ProductDetailClient({
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [flashSale, setFlashSale] = useState<FlashSale | null>(null);
+  const [reviews, setReviews] = useState<ProductReview[]>([]);
+  const [avgRating, setAvgRating] = useState(5);
+  const [revName, setRevName] = useState("");
+  const [revRating, setRevRating] = useState(5);
+  const [revComment, setRevComment] = useState("");
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
@@ -73,15 +88,72 @@ export function ProductDetailClient({
     if (handle) void load();
   }, [handle, initialProduct]);
 
+  useEffect(() => {
+    if (!product?.id) return;
+    void trackStorePixelEvent("ViewContent", {
+      product_id: product.id,
+      title: product.title,
+      price_cop: product.min_price_cop,
+    });
+    const loadExtras = async () => {
+      const [sales, revRes] = await Promise.all([
+        fetchStoreFlashSales(),
+        fetchProductReviews(product.id),
+      ]);
+      const matchedSale =
+        sales.find((s) => s.product_id === product.id || s.product_id === "ALL") ||
+        null;
+      setFlashSale(matchedSale);
+      setReviews(revRes.reviews || []);
+      setAvgRating(revRes.avg_rating || 5);
+    };
+    void loadExtras();
+  }, [product?.id, product?.title, product?.min_price_cop]);
+
   const handleAdd = async () => {
     if (!selectedVariant) return;
     setAdding(true);
     setFeedback(null);
     await addVariant(selectedVariant.id, quantity);
+    void trackStorePixelEvent("AddToCart", {
+      product_id: product?.id,
+      variant_id: selectedVariant.id,
+      sku: selectedVariant.sku,
+      quantity,
+      price_cop: selectedVariant.price_cop,
+    });
     setAdding(false);
     setFeedback(
       `Se agregaron ${quantity} unidad(es) de "${product?.title} (${selectedVariant.title})" a tu carrito.`
     );
+  };
+
+  const handlePostReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!product) return;
+    setSubmittingReview(true);
+    setReviewFeedback(null);
+    try {
+      await submitProductReview({
+        productId: product.id,
+        productTitle: product.title,
+        authorName: revName,
+        rating: revRating,
+        comment: revComment,
+      });
+      setRevName("");
+      setRevComment("");
+      setReviewFeedback("Tu reseña fue publicada en esta pieza.");
+      const revRes = await fetchProductReviews(product.id);
+      setReviews(revRes.reviews || []);
+      setAvgRating(revRes.avg_rating || 5);
+    } catch (err) {
+      setReviewFeedback(
+        err instanceof Error ? err.message : "No se pudo guardar la reseña."
+      );
+    } finally {
+      setSubmittingReview(false);
+    }
   };
 
   if (loading) {
@@ -253,6 +325,7 @@ export function ProductDetailClient({
 
         {/* Información comercial y variantes */}
         <div className="lg:col-span-6 space-y-6">
+          <FlashSaleBanner productId={product.id} />
           <div>
             <p className="text-xs font-semibold text-goldDark">
               {product.category} · SKU base {product.base_sku}
@@ -268,17 +341,37 @@ export function ProductDetailClient({
           <div className="p-4 rounded-lg bg-sand/70 border border-sandBorder space-y-1">
             <div className="flex items-baseline gap-3 flex-wrap">
               <span className="text-2xl sm:text-3xl font-bold text-ink">
-                {formatCop(selectedVariant?.price_cop)}
+                {flashSale && selectedVariant
+                  ? formatCop(
+                      Math.round(
+                        selectedVariant.price_cop *
+                          (1 - flashSale.discount_percent / 100)
+                      )
+                    )
+                  : formatCop(selectedVariant?.price_cop)}
               </span>
-              {selectedVariant?.compare_at_price_cop && (
+              {flashSale && selectedVariant ? (
                 <span className="text-base text-inkMuted line-through">
-                  {formatCop(selectedVariant.compare_at_price_cop)}
+                  {formatCop(selectedVariant.price_cop)}
                 </span>
+              ) : (
+                selectedVariant?.compare_at_price_cop && (
+                  <span className="text-base text-inkMuted line-through">
+                    {formatCop(selectedVariant.compare_at_price_cop)}
+                  </span>
+                )
               )}
-              {selectedVariant && selectedVariant.discount_pct > 0 && (
-                <span className="px-2.5 py-0.5 rounded bg-goldLight text-ink text-xs font-bold">
-                  Ahorra {selectedVariant.discount_pct}% (Demo)
+              {flashSale ? (
+                <span className="px-2.5 py-0.5 rounded bg-gold text-white text-xs font-bold">
+                  Flash Sale -{flashSale.discount_percent}%
                 </span>
+              ) : (
+                selectedVariant &&
+                selectedVariant.discount_pct > 0 && (
+                  <span className="px-2.5 py-0.5 rounded bg-goldLight text-ink text-xs font-bold">
+                    Ahorra {selectedVariant.discount_pct}% (Demo)
+                  </span>
+                )
               )}
             </div>
             <p className="text-xs text-inkMuted">
@@ -298,6 +391,11 @@ export function ProductDetailClient({
               {selectedVariant?.size ? (
                 <span className="px-2 py-0.5 rounded bg-sand border border-sandBorder text-xs font-medium text-ink">
                   Talla: {selectedVariant.size}
+                </span>
+              ) : null}
+              {selectedVariant?.audience ? (
+                <span className="px-2 py-0.5 rounded bg-sand border border-sandBorder text-xs font-medium text-ink">
+                  Línea: {selectedVariant.audience}
                 </span>
               ) : null}
               {selectedVariant?.color ? (
@@ -422,6 +520,109 @@ export function ProductDetailClient({
           </div>
         </div>
       </div>
+
+      {/* Reseñas verificadas de clientes */}
+      <section className="mt-12 pt-8 border-t border-sandBorder grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-7 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-serif text-2xl sm:text-3xl font-semibold text-ink">
+              Reseñas de clientes
+            </h2>
+            <span className="px-3 py-1 rounded bg-sand border border-sandBorder text-xs font-bold text-ink">
+              Calificación promedio: {avgRating} / 5 ({reviews.length})
+            </span>
+          </div>
+
+          {reviews.length === 0 ? (
+            <p className="text-sm text-inkMuted">
+              Sé la primera persona en calificar esta pieza de Aura Jewelry.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {reviews.map((rev) => (
+                <div
+                  key={rev.id}
+                  className="p-4 rounded-lg bg-white border border-sandBorder space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-ink">{rev.author_name}</span>
+                    <span className="font-bold text-goldDark">
+                      {"★".repeat(rev.rating)}{"☆".repeat(5 - rev.rating)}
+                    </span>
+                  </div>
+                  <p className="text-sm text-inkMuted">{rev.comment}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <form
+          onSubmit={handlePostReview}
+          className="lg:col-span-5 bg-white border border-sandBorder rounded-lg p-5 space-y-3"
+        >
+          <h3 className="font-serif text-xl font-semibold text-ink">
+            Escribir una reseña
+          </h3>
+          <div>
+            <label htmlFor="rev-name" className="block text-xs font-semibold text-ink mb-1">
+              Tu nombre
+            </label>
+            <input
+              id="rev-name"
+              type="text"
+              required
+              value={revName}
+              onChange={(e) => setRevName(e.target.value)}
+              placeholder="Ej: Mariana P."
+              className="aura-input"
+            />
+          </div>
+          <div>
+            <label htmlFor="rev-rating" className="block text-xs font-semibold text-ink mb-1">
+              Calificación (1 a 5 estrellas)
+            </label>
+            <select
+              id="rev-rating"
+              value={revRating}
+              onChange={(e) => setRevRating(Number(e.target.value))}
+              className="aura-input"
+            >
+              <option value={5}>5 estrellas - Excelente</option>
+              <option value={4}>4 estrellas - Muy bueno</option>
+              <option value={3}>3 estrellas - Bueno</option>
+              <option value={2}>2 estrellas - Regular</option>
+              <option value={1}>1 estrella - Por mejorar</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="rev-comment" className="block text-xs font-semibold text-ink mb-1">
+              Tu experiencia con la pieza
+            </label>
+            <textarea
+              id="rev-comment"
+              rows={3}
+              required
+              value={revComment}
+              onChange={(e) => setRevComment(e.target.value)}
+              placeholder="Cuéntanos sobre el material, empaque o tiempo de entrega..."
+              className="aura-input"
+            />
+          </div>
+          {reviewFeedback && (
+            <p className="text-xs font-medium text-goldDark" role="status">
+              {reviewFeedback}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={submittingReview}
+            className="w-full min-h-[44px] px-4 rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted disabled:opacity-50"
+          >
+            {submittingReview ? "Publicando..." : "Publicar reseña"}
+          </button>
+        </form>
+      </section>
     </div>
   );
 }

@@ -1,9 +1,8 @@
-﻿export const MEDUSA_BACKEND_URL =
+export const MEDUSA_BACKEND_URL =
   process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL || "http://localhost:9000";
 
 export const MEDUSA_PUBLISHABLE_KEY =
-  process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY ||
-  "";
+  process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY || "";
 
 export type RichVariant = {
   id: string;
@@ -11,6 +10,7 @@ export type RichVariant = {
   sku: string;
   color: string;
   size?: string;
+  audience?: string;
   price_cop: number;
   compare_at_price_cop: number | null;
   price_usd: number | null;
@@ -67,6 +67,7 @@ export type CartLineItem = {
   quantity: number;
   unit_price: number;
   variant_id: string;
+  product_id?: string;
   variant_sku?: string;
   variant_title?: string;
   product_handle?: string;
@@ -138,7 +139,7 @@ export function formatCop(amount: number | null | undefined): string {
 }
 
 export function resolveImageUrl(url?: string | null): string {
-  if (!url) return "";
+  if (!url) return "/images/products/AURA-001-main.webp";
   // Preferir archivo local en public/images/products si coincide con el SKU WebP
   const match = url.match(/(AURA-\d{3}-(?:main|lifestyle|detail)\.webp)/i);
   if (match) {
@@ -562,3 +563,194 @@ export async function fetchStoreBrandSettings(): Promise<BrandSettings> {
   }
 }
 
+export type ShippingZone = {
+  id: string;
+  name: string;
+  cities: string;
+  rate_cop: number;
+  free_above_cop: number;
+  estimated_days: string;
+  is_active: boolean;
+};
+
+export type FlashSale = {
+  id: string;
+  title: string;
+  product_id: string;
+  discount_percent: number;
+  ends_at: string;
+  is_active: boolean;
+};
+
+export type RefundRequest = {
+  id: string;
+  order_id: string;
+  display_id: number | null;
+  customer_email: string;
+  reason: string;
+  amount_cop: number;
+  status: "pending" | "approved" | "rejected" | "refunded";
+  admin_notes: string;
+  created_at: string;
+};
+
+export type WhatsAppAlertSettings = {
+  admin_phone: string;
+  on_new_order: boolean;
+  on_low_stock: boolean;
+  low_stock_threshold: number;
+  on_refund_request: boolean;
+  on_abandoned_cart: boolean;
+};
+
+export type WhatsAppAlertLog = {
+  id: number;
+  event_type: string;
+  recipient_phone: string;
+  message: string;
+  status: string;
+  created_at: string;
+};
+
+export type TeamAccount = {
+  id: string;
+  name: string;
+  email: string;
+  role: "admin" | "vendor" | "editor" | "support";
+  commission_pct: number;
+  assigned_category: string;
+  is_active: boolean;
+};
+
+export type TrackingPixelSettings = {
+  meta_pixel_id: string;
+  ga4_measurement_id: string;
+  tiktok_pixel_id: string;
+  gtm_container_id: string;
+  track_view_content: boolean;
+  track_add_to_cart: boolean;
+  track_initiate_checkout: boolean;
+  track_purchase: boolean;
+  recent_events?: {
+    id: number;
+    event_name: string;
+    payload: Record<string, unknown>;
+    created_at: string;
+  }[];
+};
+
+export type ProductReview = {
+  id: string;
+  product_id: string;
+  product_title: string;
+  author_name: string;
+  author_email: string;
+  rating: number;
+  comment: string;
+  status: "approved" | "pending" | "hidden";
+  created_at: string;
+};
+
+export type CustomerAccount = {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  city: string;
+  address_1: string;
+  created_at: string;
+};
+
+export async function fetchStoreShippingZones(): Promise<ShippingZone[]> {
+  try {
+    const res = await fetch(`${MEDUSA_BACKEND_URL}/store/shipping-zones`, {
+      headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    return json.zones || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchStoreFlashSales(): Promise<FlashSale[]> {
+  try {
+    const res = await fetch(`${MEDUSA_BACKEND_URL}/store/flash-sales`, {
+      headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    return json.flash_sales || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchProductReviews(productId?: string): Promise<{
+  avg_rating: number;
+  count: number;
+  reviews: ProductReview[];
+}> {
+  try {
+    const qs = productId ? `?product_id=${encodeURIComponent(productId)}` : "";
+    const res = await fetch(`${MEDUSA_BACKEND_URL}/store/reviews${qs}`, {
+      headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
+      cache: "no-store",
+    });
+    if (!res.ok) return { avg_rating: 5, count: 0, reviews: [] };
+    return res.json();
+  } catch {
+    return { avg_rating: 5, count: 0, reviews: [] };
+  }
+}
+
+export async function submitProductReview(params: {
+  productId: string;
+  productTitle: string;
+  authorName: string;
+  authorEmail?: string;
+  rating: number;
+  comment: string;
+}): Promise<ProductReview> {
+  const res = await fetch(`${MEDUSA_BACKEND_URL}/store/reviews`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+    },
+    body: JSON.stringify({
+      product_id: params.productId,
+      product_title: params.productTitle,
+      author_name: params.authorName,
+      author_email: params.authorEmail,
+      rating: params.rating,
+      comment: params.comment,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.message || "No se pudo publicar la reseña.");
+  }
+  return data.review;
+}
+
+export async function trackStorePixelEvent(
+  eventName: string,
+  payload: Record<string, unknown> = {}
+): Promise<void> {
+  try {
+    await fetch(`${MEDUSA_BACKEND_URL}/store/pixels`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+      },
+      body: JSON.stringify({ event_name: eventName, payload }),
+    });
+  } catch {
+    // Registro no bloqueante
+  }
+}

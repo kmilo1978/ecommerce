@@ -1,5 +1,6 @@
 import React, { Suspense } from "react";
 import { CatalogBrowser } from "@/components/CatalogBrowser";
+import { FlashSaleBanner } from "@/components/FlashSaleBanner";
 
 export default async function CatalogoPage({
   searchParams,
@@ -15,6 +16,9 @@ export default async function CatalogoPage({
         </div>
       }
     >
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6">
+        <FlashSaleBanner />
+      </div>
       <CatalogBrowser
         initialCategory={sp.categoria || ""}
         initialDiscountOnly={sp.ofertas === "1"}

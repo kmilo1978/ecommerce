@@ -7,11 +7,16 @@ import { useCart } from "@/components/CartContext";
 import {
   createBoldPaymentLink,
   fetchAuraCatalog,
+  fetchStoreFlashSales,
   fetchStorePaymentConfig,
+  fetchStoreShippingZones,
+  FlashSale,
   formatCop,
   MEDUSA_BACKEND_URL,
   PaymentPlanRecord,
+  ShippingZone,
   StorePaymentConfig,
+  trackStorePixelEvent,
 } from "@/lib/medusa";
 
 type OrderReceipt = {
@@ -45,6 +50,9 @@ function CheckoutInner() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<OrderReceipt | null>(null);
+  const [shippingZones, setShippingZones] = useState<ShippingZone[]>([]);
+  const [selectedZoneId, setSelectedZoneId] = useState<string>("");
+  const [flashSales, setFlashSales] = useState<FlashSale[]>([]);
   const [paymentConfig, setPaymentConfig] = useState<StorePaymentConfig | null>(
     null
   );
@@ -70,16 +78,44 @@ function CheckoutInner() {
   }, [urlCartId, cartId, syncCartId]);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem("aura_customer_profile");
+        if (raw) {
+          const prof = JSON.parse(raw) as {
+            name?: string;
+            email?: string;
+            phone?: string;
+            city?: string;
+            address_1?: string;
+          };
+          const parts = (prof.name || "").trim().split(/\s+/);
+          if (parts[0]) setFirstName((prev) => prev || parts[0]);
+          if (parts.length > 1)
+            setLastName((prev) => prev || parts.slice(1).join(" "));
+          if (prof.email) setEmail((prev) => prev || prof.email || "");
+          if (prof.phone) setPhone((prev) => prev || prof.phone || "");
+          if (prof.city) setCity(prof.city);
+          if (prof.address_1) setAddress((prev) => prev || prof.address_1 || "");
+        }
+      } catch {
+        // Ignorar JSON inválido
+      }
+    }
     const loadShippingAndPayments = async () => {
       try {
-        const [res, payCfg] = await Promise.all([
+        const [res, payCfg, zones, sales] = await Promise.all([
           fetchAuraCatalog(),
           fetchStorePaymentConfig(),
+          fetchStoreShippingZones(),
+          fetchStoreFlashSales(),
         ]);
         setShippingOptions(res.shipping_options || []);
         if (res.shipping_options?.[0]) {
           setSelectedShipping(res.shipping_options[0].id);
         }
+        setShippingZones(zones);
+        setFlashSales(sales);
         setPaymentConfig(payCfg);
         if (payCfg.active_provider === "bold" && payCfg.bold_ready) {
           setSelectedGateway("bold");
@@ -96,18 +132,71 @@ function CheckoutInner() {
       }
     };
     void loadShippingAndPayments();
+    void trackStorePixelEvent("InitiateCheckout", { cart_id: urlCartId || cartId });
   }, []);
+
+  const normText = (txt: string) =>
+    txt
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+
+  useEffect(() => {
+    if (!shippingZones.length) return;
+    const normCity = normText(city);
+    const exactMatch = normCity
+      ? shippingZones.find((z) =>
+          normText(z.cities)
+            .split(",")
+            .some((c) => {
+              const token = c.trim();
+              return (
+                token &&
+                token !== "todas" &&
+                token !== "resto" &&
+                (normCity.includes(token) || token.includes(normCity))
+              );
+            })
+        )
+      : undefined;
+    const target = exactMatch || shippingZones[shippingZones.length - 1] || shippingZones[0];
+    if (target) {
+      setSelectedZoneId(target.id);
+    }
+  }, [city, shippingZones]);
+
+  const matchedZone =
+    shippingZones.find((z) => z.id === selectedZoneId) ||
+    shippingZones[0] ||
+    null;
 
   const selectedShippingObj = shippingOptions.find(
     (opt) => opt.id === selectedShipping
   );
-  const shippingCostCop =
-    selectedShippingObj?.prices?.find((p) => p.currency_code === "cop")
-      ?.amount ?? (shippingOptions.length ? 12000 : 0);
+  const flashDiscountCop = (cart?.items || []).reduce((acc, item) => {
+    const applicable = flashSales.filter(
+      (fs) => fs.is_active && (fs.product_id === "ALL" || fs.product_id === item.product_id)
+    );
+    const maxPct = applicable.reduce(
+      (mx, fs) => Math.max(mx, Number(fs.discount_percent) || 0),
+      0
+    );
+    if (!maxPct) return acc;
+    return acc + Math.round((item.unit_price * item.quantity * maxPct) / 100);
+  }, 0);
+
   const piecesSubtotal = Math.max(
     0,
-    (cart?.subtotal || 0) - (cart?.discount_total || 0)
+    (cart?.subtotal || 0) - (cart?.discount_total || 0) - flashDiscountCop
   );
+  const baseShippingCop = matchedZone
+    ? matchedZone.free_above_cop > 0 && piecesSubtotal >= matchedZone.free_above_cop
+      ? 0
+      : matchedZone.rate_cop
+    : selectedShippingObj?.prices?.find((p) => p.currency_code === "cop")
+        ?.amount ?? (shippingOptions.length ? 12000 : 0);
+  const shippingCostCop = baseShippingCop;
   const estimatedTotalCop = piecesSubtotal + shippingCostCop;
   const codAdvancePct = paymentConfig?.cod_advance_percent || 30;
   const codAdvanceCop = Math.round((estimatedTotalCop * codAdvancePct) / 100);
@@ -207,6 +296,12 @@ function CheckoutInner() {
           data.message || "No fue posible completar el pedido de prueba."
         );
       }
+      void trackStorePixelEvent("Purchase", {
+        order_id: data.order.id,
+        display_id: data.order.display_id,
+        total_cop: data.order.total,
+        payment_mode: effectiveMode,
+      });
       setReceipt(data.order);
       clearCart();
     } catch (err) {
@@ -298,6 +393,12 @@ function CheckoutInner() {
               className="min-h-[48px] px-5 inline-flex items-center justify-center rounded-md border border-sandBorder text-ink text-sm font-medium hover:bg-sand"
             >
               Ver pedido en Panel Admin
+            </Link>
+            <Link
+              href="/cuenta"
+              className="min-h-[48px] px-5 inline-flex items-center justify-center rounded-md border border-sandBorder text-ink text-sm font-medium hover:bg-sand"
+            >
+              Mi Cuenta / Reembolsos
             </Link>
           </div>
         </div>
@@ -455,34 +556,79 @@ function CheckoutInner() {
 
             <div className="space-y-2 pt-2">
               <p className="text-xs font-semibold text-ink">
-                Método de envío en Colombia (Demo)
+                Zona de envío en Colombia
               </p>
-              {shippingOptions.map((opt) => {
-                const copPrice =
-                  opt.prices?.find((p) => p.currency_code === "cop")?.amount ||
-                  12000;
-                return (
-                  <label
-                    key={opt.id}
-                    className="min-h-[48px] flex items-center justify-between p-3 border border-sandBorder rounded-md bg-ivory cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2.5 text-sm font-medium text-ink">
-                      <input
-                        type="radio"
-                        name="shipping_option"
-                        value={opt.id}
-                        checked={selectedShipping === opt.id}
-                        onChange={() => setSelectedShipping(opt.id)}
-                        className="accent-[#8B6720]"
-                      />
-                      {opt.name}
-                    </span>
-                    <span className="text-sm font-semibold text-ink">
-                      {formatCop(copPrice)}
-                    </span>
-                  </label>
-                );
-              })}
+              {shippingZones.length > 0 ? (
+                <div className="space-y-2">
+                  {shippingZones.map((zone) => {
+                    const isFree =
+                      zone.free_above_cop > 0 &&
+                      piecesSubtotal >= zone.free_above_cop;
+                    const active = matchedZone?.id === zone.id;
+                    return (
+                      <label
+                        key={zone.id}
+                        className={`min-h-[48px] flex items-center justify-between gap-3 p-3 border rounded-md cursor-pointer ${
+                          active
+                            ? "border-gold bg-sand/60"
+                            : "border-sandBorder bg-ivory"
+                        }`}
+                      >
+                        <span className="flex items-start gap-2.5 text-sm text-ink">
+                          <input
+                            type="radio"
+                            name="shipping_zone"
+                            checked={active}
+                            onChange={() => setSelectedZoneId(zone.id)}
+                            className="mt-1 accent-[#8B6720]"
+                          />
+                          <span>
+                            <span className="block font-semibold">
+                              {zone.name} ({zone.estimated_days})
+                            </span>
+                            <span className="block text-xs text-inkMuted">
+                              Cobertura: {zone.cities || "Nacional"}
+                              {zone.free_above_cop > 0
+                                ? ` · Gratis desde ${formatCop(zone.free_above_cop)}`
+                                : ""}
+                            </span>
+                          </span>
+                        </span>
+                        <span className="text-sm font-bold text-ink whitespace-nowrap">
+                          {isFree ? "Gratis" : formatCop(zone.rate_cop)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                shippingOptions.map((opt) => {
+                  const copPrice =
+                    opt.prices?.find((p) => p.currency_code === "cop")?.amount ||
+                    12000;
+                  return (
+                    <label
+                      key={opt.id}
+                      className="min-h-[48px] flex items-center justify-between p-3 border border-sandBorder rounded-md bg-ivory cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5 text-sm font-medium text-ink">
+                        <input
+                          type="radio"
+                          name="shipping_option"
+                          value={opt.id}
+                          checked={selectedShipping === opt.id}
+                          onChange={() => setSelectedShipping(opt.id)}
+                          className="accent-[#8B6720]"
+                        />
+                        {opt.name}
+                      </span>
+                      <span className="text-sm font-semibold text-ink">
+                        {formatCop(copPrice)}
+                      </span>
+                    </label>
+                  );
+                })
+              )}
             </div>
 
             <div className="space-y-2 pt-1">
@@ -696,8 +842,14 @@ function CheckoutInner() {
               <div className="border-t border-sandBorder pt-3 space-y-1.5 text-sm">
                 <div className="flex justify-between text-inkMuted">
                   <span>Subtotal piezas</span>
-                  <span>{formatCop(piecesSubtotal)}</span>
+                  <span>{formatCop(piecesSubtotal + flashDiscountCop)}</span>
                 </div>
+                {flashDiscountCop > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-semibold">
+                    <span>Descuento Flash Sale activo</span>
+                    <span>- {formatCop(flashDiscountCop)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-inkMuted">
                   <span>Envío estimado</span>
                   <span>{formatCop(shippingCostCop)}</span>

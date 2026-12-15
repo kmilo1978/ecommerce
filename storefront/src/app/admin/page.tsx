@@ -16,9 +16,11 @@ import {
   resolveImageUrl,
   RichProduct,
   sendAbandonedHeartbeat,
+  TeamAccount,
   UpsellRule,
 } from "@/lib/medusa";
 import { useBrandTheme } from "@/components/BrandThemeProvider";
+import { AdminSuiteModules, SuiteTabId } from "@/components/AdminSuiteModules";
 
 type AbandonedCartItem = {
   cart_id: string;
@@ -85,14 +87,33 @@ type OverviewData = {
 
 type AdminTab =
   | "catalog"
+  | "inventory"
   | "promotions"
+  | "flash_sales"
   | "upsell"
   | "abandoned"
+  | "shipping"
   | "payments"
+  | "refunds"
+  | "alerts"
+  | "roles"
+  | "pixels"
+  | "reviews"
   | "brand"
   | "orders"
   | "chats"
   | "sync";
+
+const SUITE_TABS: SuiteTabId[] = [
+  "inventory",
+  "shipping",
+  "flash_sales",
+  "refunds",
+  "alerts",
+  "roles",
+  "pixels",
+  "reviews",
+];
 
 export default function AdminDashboardPage() {
   const { applyBrandState } = useBrandTheme();
@@ -189,6 +210,7 @@ export default function AdminDashboardPage() {
       string,
       {
         title: string;
+        audience: string;
         color: string;
         size: string;
         priceCop: string;
@@ -196,6 +218,7 @@ export default function AdminDashboardPage() {
       }
     >
   >({});
+  const [newVarAudience, setNewVarAudience] = useState("Mujer");
   const [newVarSize, setNewVarSize] = useState("");
   const [newVarColor, setNewVarColor] = useState("");
   const [newVarTitle, setNewVarTitle] = useState("");
@@ -203,6 +226,11 @@ export default function AdminDashboardPage() {
   const [newVarPrice, setNewVarPrice] = useState("159000");
   const [newVarQty, setNewVarQty] = useState("10");
   const [savingVariantModal, setSavingVariantModal] = useState(false);
+
+  // Roles y Vista Vendedor / Administrador
+  const [teamAccounts, setTeamAccounts] = useState<TeamAccount[]>([]);
+  const [activeViewAccountId, setActiveViewAccountId] =
+    useState<string>("team_admin_1");
 
   // Estado módulo Marca, Logo y Colores
   const [brandDraft, setBrandDraft] = useState<BrandSettings>(
@@ -214,19 +242,26 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ovRes, prRes, abRes, upRes, payRes, brandRes] = await Promise.all([
-        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/overview`, { cache: "no-store" }),
-        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/promotions`, { cache: "no-store" }),
-        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/abandoned-carts`, { cache: "no-store" }),
-        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/upsell-rules`, { cache: "no-store" }),
-        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/payment-settings`, { cache: "no-store" }),
-        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/brand-settings`, { cache: "no-store" }),
-      ]);
+      const [ovRes, prRes, abRes, upRes, payRes, brandRes, rolesRes] =
+        await Promise.all([
+          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/overview`, { cache: "no-store" }),
+          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/promotions`, { cache: "no-store" }),
+          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/abandoned-carts`, { cache: "no-store" }),
+          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/upsell-rules`, { cache: "no-store" }),
+          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/payment-settings`, { cache: "no-store" }),
+          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/brand-settings`, { cache: "no-store" }),
+          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/roles`, { cache: "no-store" }),
+        ]);
       if (!ovRes.ok) {
         throw new Error(`Error consultando panel (${ovRes.status})`);
       }
       const json: OverviewData = await ovRes.json();
       setData(json);
+
+      if (rolesRes.ok) {
+        const rJson = await rolesRes.json();
+        if (rJson.team) setTeamAccounts(rJson.team);
+      }
 
       if (brandRes.ok) {
         const bJson = await brandRes.json();
@@ -402,6 +437,7 @@ export default function AdminDashboardPage() {
       string,
       {
         title: string;
+        audience: string;
         color: string;
         size: string;
         priceCop: string;
@@ -411,6 +447,7 @@ export default function AdminDashboardPage() {
     for (const v of product.variants) {
       map[v.id] = {
         title: v.title || "",
+        audience: v.audience || "Mujer",
         color: v.color || "",
         size: v.size || "",
         priceCop: String(v.price_cop),
@@ -420,6 +457,7 @@ export default function AdminDashboardPage() {
     setVariantRowDrafts(map);
     setNewVarPrice(String(product.min_price_cop || 159000));
     setNewVarQty("10");
+    setNewVarAudience("Mujer");
     setNewVarSize("");
     setNewVarColor("");
     setNewVarTitle("");
@@ -443,6 +481,7 @@ export default function AdminDashboardPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             title: newVarTitle.trim() || undefined,
+            audience: newVarAudience.trim() || undefined,
             size: newVarSize.trim() || undefined,
             color: newVarColor.trim() || undefined,
             sku: newVarSku.trim() || undefined,
@@ -484,6 +523,7 @@ export default function AdminDashboardPage() {
           body: JSON.stringify({
             variant_id: variantId,
             variant_title: d.title.trim() || undefined,
+            audience: d.audience.trim() || undefined,
             color: d.color.trim(),
             size: d.size.trim(),
             price_cop: Number(d.priceCop),
@@ -1029,6 +1069,61 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
+      {/* Switcher Vista Administrador vs Vista Vendedor (Vendor Dashboard) */}
+      {teamAccounts.length > 0 && (() => {
+        const activeAcc =
+          teamAccounts.find((t) => t.id === activeViewAccountId) || teamAccounts[0];
+        const isVendorView = activeAcc.role === "vendor";
+        const scopedCount =
+          activeAcc.assigned_category === "Todas" || !data
+            ? data?.products.length || 0
+            : data.products.filter((p) =>
+                p.category.toLowerCase().includes(activeAcc.assigned_category.toLowerCase())
+              ).length;
+        const ordersTotal = data?.metrics.orders_total_cop || 0;
+        const estCommission = Math.round((ordersTotal * (activeAcc.commission_pct || 0)) / 100);
+
+        return (
+          <div className="bg-white border border-sandBorder rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-ink">Vista activa:</span>
+              {teamAccounts.map((acc) => (
+                <button
+                  key={acc.id}
+                  type="button"
+                  onClick={() => setActiveViewAccountId(acc.id)}
+                  className={`min-h-[38px] px-3 rounded-md font-semibold border ${
+                    activeViewAccountId === acc.id
+                      ? "bg-ink text-ivory border-ink"
+                      : "bg-ivory text-ink border-sandBorder hover:bg-sand"
+                  }`}
+                >
+                  {acc.role === "admin" ? "Vista Admin" : `Vista Vendedor: ${acc.name}`}
+                </button>
+              ))}
+            </div>
+            {isVendorView && (
+              <div className="flex flex-wrap items-center gap-3 text-xs bg-ivory border border-gold/40 px-3 py-2 rounded-md">
+                <span>
+                  Categoría: <strong>{activeAcc.assigned_category}</strong> ({scopedCount} piezas)
+                </span>
+                <span>
+                  Comisión ({activeAcc.commission_pct}%):{" "}
+                  <strong className="text-emerald-700">{formatCop(estCommission)}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTab("roles")}
+                  className="underline font-semibold text-goldDark"
+                >
+                  Ver tablero Vendedor
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Métricas reales de demostración */}
       {data && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1063,11 +1158,19 @@ export default function AdminDashboardPage() {
       <div className="flex flex-wrap gap-2 border-b border-sandBorder pb-3" role="tablist">
         {(
           [
-            ["catalog", "Productos e inventario"],
+            ["catalog", "Productos y Tallas"],
+            ["inventory", "Inventario Avanzado"],
             ["promotions", "Promociones y cupones"],
+            ["flash_sales", "Flash Sales"],
             ["upsell", "Upsell (Manual / Auto)"],
             ["abandoned", "Carritos abandonados"],
+            ["shipping", "Zonas de Envío"],
             ["payments", "Pagos y Contra Entrega"],
+            ["refunds", "Devoluciones"],
+            ["alerts", "Alertas WhatsApp"],
+            ["roles", "Roles y Vendedor"],
+            ["pixels", "Píxeles Tracking"],
+            ["reviews", "Reseñas y Cuentas"],
             ["brand", "Marca y Personalización"],
             ["orders", "Pedidos y leads"],
             ["chats", "Conversaciones WhatsApp"],
@@ -1114,6 +1217,21 @@ export default function AdminDashboardPage() {
         <div role="status" className="p-4 rounded-lg bg-sand border border-gold text-sm text-ink">
           {statusMsg}
         </div>
+      )}
+
+      {/* Nuevos módulos operativos de la suite E-commerce */}
+      {!loading && SUITE_TABS.includes(tab as SuiteTabId) && (
+        <AdminSuiteModules
+          activeTab={tab as SuiteTabId}
+          products={data?.products || []}
+          orders={data?.orders || []}
+          teamAccounts={teamAccounts}
+          activeViewAccountId={activeViewAccountId}
+          onSelectViewAccountId={setActiveViewAccountId}
+          onTeamUpdated={setTeamAccounts}
+          onProductsChanged={loadOverview}
+          onStatusMessage={(m) => setStatusMsg(m)}
+        />
       )}
 
       {/* Pestaña Catálogo */}
@@ -1292,6 +1410,7 @@ export default function AdminDashboardPage() {
                     {variantModalProduct.variants.map((vr) => {
                       const d = variantRowDrafts[vr.id] || {
                         title: vr.title,
+                        audience: vr.audience || "Mujer",
                         color: vr.color,
                         size: vr.size || "",
                         priceCop: String(vr.price_cop),
@@ -1302,9 +1421,9 @@ export default function AdminDashboardPage() {
                           key={vr.id}
                           className="p-3 rounded-md border border-sandBorder bg-ivory grid grid-cols-2 sm:grid-cols-12 gap-2 items-end text-xs"
                         >
-                          <div className="col-span-2 sm:col-span-3">
+                          <div className="col-span-2 sm:col-span-2">
                             <label className="block text-[11px] text-inkMuted mb-0.5">
-                              Nombre visible ({vr.sku})
+                              Nombre ({vr.sku})
                             </label>
                             <input
                               type="text"
@@ -1319,6 +1438,26 @@ export default function AdminDashboardPage() {
                             />
                           </div>
                           <div className="col-span-1 sm:col-span-2">
+                            <label className="block text-[11px] text-inkMuted mb-0.5">
+                              Público / Línea
+                            </label>
+                            <select
+                              value={d.audience}
+                              onChange={(e) =>
+                                setVariantRowDrafts((prev) => ({
+                                  ...prev,
+                                  [vr.id]: { ...d, audience: e.target.value },
+                                }))
+                              }
+                              className="aura-input text-xs"
+                            >
+                              <option value="Mujer">Mujer</option>
+                              <option value="Hombre">Hombre</option>
+                              <option value="Niños">Niños</option>
+                              <option value="Unisex">Unisex</option>
+                            </select>
+                          </div>
+                          <div className="col-span-1 sm:col-span-1">
                             <label className="block text-[11px] text-inkMuted mb-0.5">
                               Color
                             </label>
@@ -1420,12 +1559,45 @@ export default function AdminDashboardPage() {
                   </p>
 
                   <div className="flex flex-wrap gap-1.5 items-center text-xs">
-                    <span className="text-inkMuted font-medium">Tallas rápidas:</span>
-                    {["Talla 6", "Talla 7", "Talla 8", "16 cm", "18 cm", "20 cm"].map((sz) => (
+                    <span className="text-inkMuted font-medium">Público / Línea:</span>
+                    {["Mujer", "Hombre", "Niños", "Unisex"].map((aud) => (
+                      <button
+                        key={aud}
+                        type="button"
+                        onClick={() => setNewVarAudience(aud)}
+                        className={`px-2.5 py-1 rounded border text-xs font-medium ${
+                          newVarAudience === aud
+                            ? "bg-gold text-white border-gold"
+                            : "bg-white text-ink border-sandBorder hover:bg-sand"
+                        }`}
+                      >
+                        {aud}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5 items-center text-xs">
+                    <span className="text-inkMuted font-medium">Tallas rápidas (Mujer / Hombre / Niños):</span>
+                    {[
+                      "Talla 5 (Niños)",
+                      "Talla 6",
+                      "Talla 7",
+                      "Talla 8",
+                      "Talla 10 (Hombre)",
+                      "14 cm (Niños)",
+                      "16 cm (Mujer)",
+                      "18 cm",
+                      "20 cm (Hombre)",
+                    ].map((sz) => (
                       <button
                         key={sz}
                         type="button"
-                        onClick={() => setNewVarSize(sz)}
+                        onClick={() => {
+                          setNewVarSize(sz);
+                          if (sz.includes("Niños")) setNewVarAudience("Niños");
+                          else if (sz.includes("Hombre")) setNewVarAudience("Hombre");
+                          else if (sz.includes("Mujer")) setNewVarAudience("Mujer");
+                        }}
                         className={`px-2.5 py-1 rounded border text-xs ${
                           newVarSize === sz
                             ? "bg-ink text-ivory border-ink"
@@ -1455,7 +1627,23 @@ export default function AdminDashboardPage() {
                     ))}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 text-xs">
+                    <div>
+                      <label htmlFor="new-var-audience" className="block font-semibold text-ink mb-1">
+                        Público / Línea
+                      </label>
+                      <select
+                        id="new-var-audience"
+                        value={newVarAudience}
+                        onChange={(e) => setNewVarAudience(e.target.value)}
+                        className="aura-input text-xs"
+                      >
+                        <option value="Mujer">Mujer</option>
+                        <option value="Hombre">Hombre</option>
+                        <option value="Niños">Niños</option>
+                        <option value="Unisex">Unisex</option>
+                      </select>
+                    </div>
                     <div>
                       <label htmlFor="new-var-color" className="block font-semibold text-ink mb-1">
                         Color
@@ -1589,6 +1777,7 @@ export default function AdminDashboardPage() {
                           </p>
                           <p className="text-xs text-inkMuted">
                             {v.title}
+                            {v.audience ? ` · ${v.audience}` : ""}
                             {v.size ? ` · ${v.size}` : ""}
                           </p>
                         </td>

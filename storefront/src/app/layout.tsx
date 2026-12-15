@@ -4,6 +4,7 @@ import { Cormorant_Garamond, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { CartProvider } from "@/components/CartContext";
 import { BrandThemeProvider } from "@/components/BrandThemeProvider";
+import { TrackingPixelBridge } from "@/components/TrackingPixelBridge";
 import { SiteShell } from "@/components/SiteShell";
 import {
   DEFAULT_BRAND_SETTINGS,
@@ -78,6 +79,7 @@ export default async function RootLayout({
     >
       <body className="antialiased">
         <BrandThemeProvider initialBrand={brand}>
+          <TrackingPixelBridge />
           <CartProvider>
             <SiteShell>{children}</SiteShell>
           </CartProvider>

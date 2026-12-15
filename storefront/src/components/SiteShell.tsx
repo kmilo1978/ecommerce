@@ -35,8 +35,16 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-dvh flex flex-col pb-16 md:pb-0">
       {/* Franja informativa de demostración */}
-      <div className="bg-ink text-ivory text-xs sm:text-sm py-2 px-4 text-center border-b border-inkMuted/30">
-        <span>{brand.tagline}</span>
+      <div className="bg-ink text-ivory text-xs sm:text-sm py-2 px-4 border-b border-inkMuted/30">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-center sm:justify-between gap-2 text-center">
+          <span>{brand.tagline}</span>
+          <Link
+            href="/cuenta"
+            className="underline font-semibold text-goldLight hover:text-ivory whitespace-nowrap"
+          >
+            Mi Cuenta y Devoluciones
+          </Link>
+        </div>
       </div>
 
       {/* Navegación principal */}
@@ -153,6 +161,13 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
           <Link
+            href="/cuenta"
+            onClick={closeMobileMenu}
+            className="min-h-[44px] px-3 flex items-center rounded-md text-base font-medium text-ink hover:bg-sand"
+          >
+            Mi Cuenta y Devoluciones
+          </Link>
+          <Link
             href="/carrito"
             onClick={closeMobileMenu}
             className="min-h-[44px] px-3 mt-2 flex items-center justify-between rounded-md bg-ink text-ivory text-base font-medium"
@@ -233,6 +248,11 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
               <li>
                 <Link href="/carrito" className="hover:underline">
                   Carrito y checkout de pruebas
+                </Link>
+              </li>
+              <li>
+                <Link href="/cuenta" className="hover:underline">
+                  Mi cuenta y devoluciones
                 </Link>
               </li>
               <li>
