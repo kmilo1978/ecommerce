@@ -10,6 +10,7 @@ export type RichVariant = {
   title: string;
   sku: string;
   color: string;
+  size?: string;
   price_cop: number;
   compare_at_price_cop: number | null;
   price_usd: number | null;

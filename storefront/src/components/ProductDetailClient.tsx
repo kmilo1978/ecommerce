@@ -291,9 +291,21 @@ export function ProductDetailClient({
 
           {/* Selector de variantes */}
           <div className="space-y-2.5">
-            <p className="text-sm font-semibold text-ink">
-              Variante disponible: {selectedVariant?.title}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-semibold text-ink">
+                Variante disponible: {selectedVariant?.title}
+              </p>
+              {selectedVariant?.size ? (
+                <span className="px-2 py-0.5 rounded bg-sand border border-sandBorder text-xs font-medium text-ink">
+                  Talla: {selectedVariant.size}
+                </span>
+              ) : null}
+              {selectedVariant?.color ? (
+                <span className="px-2 py-0.5 rounded bg-sand border border-sandBorder text-xs font-medium text-ink">
+                  Color: {selectedVariant.color}
+                </span>
+              ) : null}
+            </div>
             <div className="flex flex-wrap gap-2.5">
               {product.variants.map((v) => {
                 const isSelected = selectedVariant?.id === v.id;

@@ -10,16 +10,20 @@ import {
   addToCartWorkflow,
   completeCartWorkflow,
   createCartWorkflow,
+  createAndLinkProductOptionsToProductWorkflow,
   createInventoryLevelsWorkflow,
   createPaymentCollectionForCartWorkflow,
   createPaymentSessionsWorkflow,
   createProductCategoriesWorkflow,
   createProductsWorkflow,
+  createProductVariantsWorkflow,
   createPromotionsWorkflow,
+  deleteProductVariantsWorkflow,
   deletePromotionsWorkflow,
   updateCartPromotionsWorkflow,
   updateCartWorkflow,
   updateInventoryLevelsWorkflow,
+  updateProductOptionsWorkflow,
   updateProductsWorkflow,
   updateProductVariantsWorkflow,
   updatePromotionsWorkflow,
@@ -30,6 +34,7 @@ export type RichVariant = {
   title: string;
   sku: string;
   color: string;
+  size?: string;
   price_cop: number;
   compare_at_price_cop: number | null;
   price_usd: number | null;
@@ -325,6 +330,7 @@ export async function getRichCatalog(
           title: String(v.title || "Única"),
           sku: String(v.sku || ""),
           color: String(vMeta.color || meta.color || v.title || ""),
+          size: String(vMeta.size || ""),
           price_cop: priceCop,
           compare_at_price_cop: compareCop,
           price_usd: usdObj ? Number(usdObj.amount) : null,
@@ -1035,6 +1041,9 @@ export async function updateCatalogProductDemo(
     description?: string;
     seoTitle?: string;
     seoDescription?: string;
+    variantTitle?: string;
+    variantColor?: string;
+    variantSize?: string;
     priceCop?: number;
     inventoryQty?: number;
     inventoryItemId?: string;
@@ -1089,15 +1098,46 @@ export async function updateCatalogProductDemo(
     });
   }
 
-  if (typeof input.priceCop === "number" && input.priceCop > 0) {
+  const hasVariantUpdate =
+    (typeof input.priceCop === "number" && input.priceCop > 0) ||
+    typeof input.variantTitle === "string" ||
+    typeof input.variantColor === "string" ||
+    typeof input.variantSize === "string";
+
+  if (hasVariantUpdate) {
+    const variantPatch: Record<string, unknown> = { id: input.variantId };
+    if (typeof input.priceCop === "number" && input.priceCop > 0) {
+      variantPatch.prices = [{ amount: input.priceCop, currency_code: "cop" }];
+    }
+    if (typeof input.variantTitle === "string" && input.variantTitle.trim()) {
+      variantPatch.title = input.variantTitle.trim();
+    }
+    if (
+      typeof input.variantColor === "string" ||
+      typeof input.variantSize === "string"
+    ) {
+      const query = container.resolve(ContainerRegistrationKeys.QUERY);
+      const { data: vRows } = await query.graph({
+        entity: "product_variant",
+        fields: ["id", "metadata"],
+        filters: { id: input.variantId },
+      });
+      const existingVMeta =
+        ((vRows as { metadata?: Record<string, unknown> }[])[0]
+          ?.metadata as Record<string, unknown>) || {};
+      variantPatch.metadata = {
+        ...existingVMeta,
+        ...(typeof input.variantColor === "string"
+          ? { color: input.variantColor.trim() }
+          : {}),
+        ...(typeof input.variantSize === "string"
+          ? { size: input.variantSize.trim() }
+          : {}),
+      };
+    }
     await updateProductVariantsWorkflow(container).run({
       input: {
-        product_variants: [
-          {
-            id: input.variantId,
-            prices: [{ amount: input.priceCop, currency_code: "cop" }],
-          },
-        ],
+        product_variants: [variantPatch as { id: string }],
       },
     });
   }
@@ -1294,6 +1334,206 @@ export async function createCatalogProductFromImport(
   }
 
   return created[0];
+}
+
+export async function addProductVariantDemo(
+  container: MedusaContainer,
+  input: {
+    productId: string;
+    title?: string;
+    size?: string;
+    color?: string;
+    sku?: string;
+    priceCop: number;
+    inventoryQty?: number;
+  }
+) {
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const [{ data: prods }, { data: locations }] = await Promise.all([
+    query.graph({
+      entity: "product",
+      fields: [
+        "id",
+        "title",
+        "metadata",
+        "options.id",
+        "options.title",
+        "options.values.value",
+        "variants.id",
+        "variants.sku",
+      ],
+      filters: { id: input.productId },
+    }),
+    query.graph({ entity: "stock_location", fields: ["id", "name"] }),
+  ]);
+
+  const prod = (prods as {
+    id: string;
+    title: string;
+    metadata?: Record<string, unknown>;
+    options?: { id: string; title: string; values?: { value: string }[] }[];
+    variants?: { id: string; sku: string }[];
+  }[])[0];
+
+  if (!prod) {
+    throw new Error(`Producto no encontrado: ${input.productId}`);
+  }
+
+  const sizeClean = input.size?.trim() || "";
+  const colorClean = input.color?.trim() || "";
+  const computedTitle =
+    input.title?.trim() ||
+    (colorClean && sizeClean
+      ? `${colorClean} · ${sizeClean}`
+      : sizeClean || colorClean || "Personalizada");
+
+  const baseSku =
+    String(prod.metadata?.base_sku || prod.variants?.[0]?.sku || "AURA")
+      .replace(/[^A-Za-z0-9-]/g, "")
+      .slice(0, 18) || "AURA";
+  const suffix = computedTitle
+    .toUpperCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Z0-9]+/g, "")
+    .slice(0, 6);
+  const cleanSku = (
+    input.sku?.trim() || `${baseSku}-${suffix || "VAR"}-${Date.now().toString().slice(-3)}`
+  ).toUpperCase();
+
+  let options = prod.options || [];
+  if (!options.length) {
+    await createAndLinkProductOptionsToProductWorkflow(container).run({
+      input: {
+        product_id: prod.id,
+        add: [
+          {
+            title: "Variante",
+            values: [computedTitle],
+          },
+        ],
+      },
+    });
+    const { data: refreshedProds } = await query.graph({
+      entity: "product",
+      fields: ["id", "options.id", "options.title", "options.values.value"],
+      filters: { id: prod.id },
+    });
+    options =
+      (
+        refreshedProds as {
+          options?: { id: string; title: string; values?: { value: string }[] }[];
+        }[]
+      )[0]?.options || [];
+  }
+
+  const optionMap: Record<string, string> = {};
+  for (let idx = 0; idx < options.length; idx++) {
+    const opt = options[idx];
+    const existingVals = (opt.values || []).map((v) => v.value);
+    const chosenVal = idx === 0 ? computedTitle : existingVals[0] || computedTitle;
+    if (!existingVals.includes(chosenVal)) {
+      await createAndLinkProductOptionsToProductWorkflow(container).run({
+        input: {
+          product_id: prod.id,
+          update: [
+            {
+              product_option_id: opt.id,
+              add: [{ value: chosenVal }],
+            },
+          ],
+        },
+      });
+    }
+    optionMap[opt.title] = chosenVal;
+  }
+
+  const priceCop = Math.max(1000, Math.round(Number(input.priceCop || 100000)));
+  const usdAmount = Math.max(
+    1,
+    Math.round(priceCop / Number(process.env.DEMO_USD_TO_COP || 4000))
+  );
+
+  const { result: createdVariants } = await createProductVariantsWorkflow(
+    container
+  ).run({
+    input: {
+      product_variants: [
+        {
+          product_id: prod.id,
+          title: computedTitle,
+          sku: cleanSku,
+          manage_inventory: true,
+          allow_backorder: false,
+          options: optionMap,
+          prices: [
+            { amount: priceCop, currency_code: "cop" },
+            { amount: usdAmount, currency_code: "usd" },
+          ],
+          metadata: {
+            color: colorClean,
+            size: sizeClean,
+            simulated_demo_data: true,
+          },
+        },
+      ],
+    },
+  });
+
+  const newVariant = createdVariants[0];
+  const locationId = (locations as { id: string }[])[0]?.id;
+  if (locationId && newVariant) {
+    const qty = Math.max(0, Math.round(Number(input.inventoryQty ?? 10)));
+    const { data: invItems } = await query.graph({
+      entity: "inventory_item",
+      fields: ["id", "sku", "location_levels.id", "location_levels.location_id"],
+      filters: { sku: cleanSku },
+    });
+    const invItem = (invItems as {
+      id: string;
+      location_levels?: { location_id: string }[];
+    }[])[0];
+    if (invItem) {
+      const hasLevel = invItem.location_levels?.some(
+        (l) => l.location_id === locationId
+      );
+      if (!hasLevel) {
+        await createInventoryLevelsWorkflow(container).run({
+          input: {
+            inventory_levels: [
+              {
+                location_id: locationId,
+                inventory_item_id: invItem.id,
+                stocked_quantity: qty,
+              },
+            ],
+          },
+        });
+      }
+    }
+  }
+
+  return newVariant;
+}
+
+export async function deleteProductVariantDemo(
+  container: MedusaContainer,
+  productId: string,
+  variantId: string
+) {
+  const catalog = await getRichCatalog(container);
+  const prod = catalog.find((p) => p.id === productId);
+  if (!prod) {
+    throw new Error(`Producto no encontrado: ${productId}`);
+  }
+  if (prod.variants.length <= 1) {
+    throw new Error(
+      "El producto debe conservar al menos una variante activa."
+    );
+  }
+  await deleteProductVariantsWorkflow(container).run({
+    input: { ids: [variantId] },
+  });
 }
 
 export async function processWhatsAppMessage(

@@ -181,6 +181,29 @@ export default function AdminDashboardPage() {
   const [seoDescDraft, setSeoDescDraft] = useState("");
   const [savingDesc, setSavingDesc] = useState(false);
 
+  // Estado modal Tallas, Colores y Variantes personalizadas
+  const [variantModalProduct, setVariantModalProduct] =
+    useState<RichProduct | null>(null);
+  const [variantRowDrafts, setVariantRowDrafts] = useState<
+    Record<
+      string,
+      {
+        title: string;
+        color: string;
+        size: string;
+        priceCop: string;
+        inventoryQty: string;
+      }
+    >
+  >({});
+  const [newVarSize, setNewVarSize] = useState("");
+  const [newVarColor, setNewVarColor] = useState("");
+  const [newVarTitle, setNewVarTitle] = useState("");
+  const [newVarSku, setNewVarSku] = useState("");
+  const [newVarPrice, setNewVarPrice] = useState("159000");
+  const [newVarQty, setNewVarQty] = useState("10");
+  const [savingVariantModal, setSavingVariantModal] = useState(false);
+
   // Estado módulo Marca, Logo y Colores
   const [brandDraft, setBrandDraft] = useState<BrandSettings>(
     DEFAULT_BRAND_SETTINGS
@@ -371,8 +394,145 @@ export default function AdminDashboardPage() {
     setDescDraft(product.description || "");
     setSeoTitleDraft(product.seo_title || "");
     setSeoDescDraft(product.seo_description || "");
-    if (typeof window !== "undefined") {
-      window.scrollTo({ top: 180, behavior: "smooth" });
+  };
+
+  const syncVariantModalState = (product: RichProduct) => {
+    setVariantModalProduct(product);
+    const map: Record<
+      string,
+      {
+        title: string;
+        color: string;
+        size: string;
+        priceCop: string;
+        inventoryQty: string;
+      }
+    > = {};
+    for (const v of product.variants) {
+      map[v.id] = {
+        title: v.title || "",
+        color: v.color || "",
+        size: v.size || "",
+        priceCop: String(v.price_cop),
+        inventoryQty: String(v.inventory_qty),
+      };
+    }
+    setVariantRowDrafts(map);
+    setNewVarPrice(String(product.min_price_cop || 159000));
+    setNewVarQty("10");
+    setNewVarSize("");
+    setNewVarColor("");
+    setNewVarTitle("");
+    setNewVarSku("");
+  };
+
+  const handleOpenVariantModal = (product: RichProduct) => {
+    syncVariantModalState(product);
+  };
+
+  const handleAddProductVariant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!variantModalProduct) return;
+    setSavingVariantModal(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/products/${variantModalProduct.id}/variants`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: newVarTitle.trim() || undefined,
+            size: newVarSize.trim() || undefined,
+            color: newVarColor.trim() || undefined,
+            sku: newVarSku.trim() || undefined,
+            price_cop: Number(newVarPrice) || variantModalProduct.min_price_cop || 150000,
+            inventory_qty: Number(newVarQty) || 0,
+          }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.product) {
+        throw new Error(json.message || "Error agregando talla o color.");
+      }
+      syncVariantModalState(json.product);
+      setStatusMsg(
+        `Variante agregada en "${json.product.title}". Ya se puede seleccionar en la tienda y WhatsApp.`
+      );
+      await loadOverview();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error ? err.message : "Error agregando variante."
+      );
+    } finally {
+      setSavingVariantModal(false);
+    }
+  };
+
+  const handleUpdateModalVariant = async (variantId: string) => {
+    if (!variantModalProduct) return;
+    const d = variantRowDrafts[variantId];
+    if (!d) return;
+    setSavingVariantModal(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/products/${variantModalProduct.id}/variants`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            variant_id: variantId,
+            variant_title: d.title.trim() || undefined,
+            color: d.color.trim(),
+            size: d.size.trim(),
+            price_cop: Number(d.priceCop),
+            inventory_qty: Number(d.inventoryQty),
+          }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.product) {
+        throw new Error(json.message || "Error actualizando variante.");
+      }
+      syncVariantModalState(json.product);
+      setStatusMsg(`Talla / color actualizado en "${json.product.title}".`);
+      await loadOverview();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error ? err.message : "Error actualizando variante."
+      );
+    } finally {
+      setSavingVariantModal(false);
+    }
+  };
+
+  const handleDeleteModalVariant = async (variantId: string) => {
+    if (!variantModalProduct) return;
+    setSavingVariantModal(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/products/${variantModalProduct.id}/variants`,
+        {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ variant_id: variantId }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.product) {
+        throw new Error(json.message || "Error eliminando variante.");
+      }
+      syncVariantModalState(json.product);
+      setStatusMsg(`Variante eliminada de "${json.product.title}".`);
+      await loadOverview();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error ? err.message : "Error eliminando variante."
+      );
+    } finally {
+      setSavingVariantModal(false);
     }
   };
 
@@ -959,133 +1119,430 @@ export default function AdminDashboardPage() {
       {/* Pestaña Catálogo */}
       {!loading && !error && data && tab === "catalog" && (
         <div className="space-y-6">
+          {/* Modal fijo de Edición Descripción y SEO On-Page (disponible para TODOS los productos) */}
           {editingDescProduct && (
-            <form
-              onSubmit={handleSaveDescriptionSeo}
-              className="bg-white border-2 border-gold rounded-lg p-5 space-y-4"
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Editar descripción y SEO On-Page"
+              className="fixed inset-0 z-50 bg-ink/60 overflow-y-auto p-4 flex items-center justify-center"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sandBorder pb-3">
-                <div>
-                  <h2 className="font-serif text-2xl font-semibold text-ink">
-                    Editar descripción y SEO On-Page
-                  </h2>
-                  <p className="text-xs text-inkMuted">
-                    Producto: <span className="font-semibold text-ink">{editingDescProduct.title}</span> ({editingDescProduct.category})
-                  </p>
+              <form
+                onSubmit={handleSaveDescriptionSeo}
+                className="w-full max-w-4xl bg-white border-2 border-gold rounded-lg p-5 sm:p-6 space-y-4 shadow-xl my-8"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sandBorder pb-3">
+                  <div>
+                    <h2 className="font-serif text-2xl font-semibold text-ink">
+                      Editar descripción y SEO On-Page
+                    </h2>
+                    <p className="text-xs text-inkMuted">
+                      Producto: <span className="font-semibold text-ink">{editingDescProduct.title}</span> ({editingDescProduct.category})
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAutoGenerateSeo}
+                      className="min-h-[44px] px-4 rounded-md bg-gold text-white text-xs font-semibold hover:bg-goldDark"
+                    >
+                      Auto-generar sugerencia SEO y descripción
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingDescProduct(null)}
+                      className="min-h-[44px] px-4 rounded-md border border-sandBorder bg-ivory text-xs font-semibold text-ink hover:bg-sand"
+                    >
+                      Cerrar
+                    </button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <div className="lg:col-span-7 space-y-4">
+                    <div>
+                      <label htmlFor="edit-prod-title" className="block text-xs font-semibold text-ink mb-1">
+                        Nombre del producto
+                      </label>
+                      <input
+                        id="edit-prod-title"
+                        type="text"
+                        required
+                        value={titleDraft}
+                        onChange={(e) => setTitleDraft(e.target.value)}
+                        className="aura-input"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="edit-prod-desc" className="block text-xs font-semibold text-ink mb-1">
+                        Descripción visible en la página del producto
+                      </label>
+                      <textarea
+                        id="edit-prod-desc"
+                        rows={4}
+                        placeholder="Describe materiales, medidas, estilo y ocasión de uso en español claro..."
+                        value={descDraft}
+                        onChange={(e) => setDescDraft(e.target.value)}
+                        className="aura-input"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-xs mb-1">
+                        <label htmlFor="edit-seo-title" className="font-semibold text-ink">
+                          Título SEO (para Google y WhatsApp)
+                        </label>
+                        <span className={seoTitleDraft.length > 60 ? "text-red-700 font-semibold" : "text-inkMuted"}>
+                          {seoTitleDraft.length} / 60 caracteres
+                        </span>
+                      </div>
+                      <input
+                        id="edit-seo-title"
+                        type="text"
+                        placeholder="Ej: Pulsera 7 Chakras Piedra Natural | Aura Jewelry Colombia"
+                        value={seoTitleDraft}
+                        onChange={(e) => setSeoTitleDraft(e.target.value)}
+                        className="aura-input"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-xs mb-1">
+                        <label htmlFor="edit-seo-desc" className="font-semibold text-ink">
+                          Meta Description SEO (resumen en buscadores y vista previa)
+                        </label>
+                        <span className={seoDescDraft.length > 155 ? "text-red-700 font-semibold" : "text-inkMuted"}>
+                          {seoDescDraft.length} / 155 caracteres
+                        </span>
+                      </div>
+                      <textarea
+                        id="edit-seo-desc"
+                        rows={2}
+                        placeholder="Ej: Compra Pulsera 7 Chakras desde $ 149.000 COP. Envío en Colombia y asesoría por WhatsApp."
+                        value={seoDescDraft}
+                        onChange={(e) => setSeoDescDraft(e.target.value)}
+                        className="aura-input"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-5 space-y-4">
+                    <div className="p-4 rounded-lg bg-ivory border border-sandBorder space-y-2">
+                      <p className="text-xs font-semibold text-goldDark">
+                        Vista previa en Google y WhatsApp
+                      </p>
+                      <p className="text-xs text-green-800 font-mono truncate">
+                        aurajewelry.co/productos/{editingDescProduct.handle}
+                      </p>
+                      <p className="text-base font-semibold text-blue-900 leading-snug">
+                        {seoTitleDraft.trim() || `${titleDraft || editingDescProduct.title} | Aura Jewelry Colombia`}
+                      </p>
+                      <p className="text-xs text-inkMuted leading-relaxed">
+                        {seoDescDraft.trim() || descDraft.trim() || "Agrega una meta description para controlar el resumen visible cuando compartan este producto."}
+                      </p>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={savingDesc}
+                      className="w-full min-h-[44px] px-5 rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted disabled:opacity-50"
+                    >
+                      {savingDesc ? "Guardando en Medusa..." : "Guardar descripción y SEO"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* Modal fijo de Personalización de Tallas, Colores y Variantes */}
+          {variantModalProduct && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Personalizar tallas, colores y variantes"
+              className="fixed inset-0 z-50 bg-ink/60 overflow-y-auto p-4 flex items-center justify-center"
+            >
+              <div className="w-full max-w-4xl bg-white border-2 border-gold rounded-lg p-5 sm:p-6 space-y-5 shadow-xl my-8">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sandBorder pb-3">
+                  <div>
+                    <h2 className="font-serif text-2xl font-semibold text-ink">
+                      Tallas, colores y variantes
+                    </h2>
+                    <p className="text-xs text-inkMuted">
+                      Producto: <span className="font-semibold text-ink">{variantModalProduct.title}</span> · Personaliza tallas o colores disponibles en tienda y WhatsApp.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={handleAutoGenerateSeo}
-                    className="min-h-[44px] px-4 rounded-md bg-gold text-white text-xs font-semibold hover:bg-goldDark"
-                  >
-                    Auto-generar sugerencia SEO y descripción
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingDescProduct(null)}
+                    onClick={() => setVariantModalProduct(null)}
                     className="min-h-[44px] px-4 rounded-md border border-sandBorder bg-ivory text-xs font-semibold text-ink hover:bg-sand"
                   >
                     Cerrar
                   </button>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-7 space-y-4">
-                  <div>
-                    <label htmlFor="edit-prod-title" className="block text-xs font-semibold text-ink mb-1">
-                      Nombre del producto
-                    </label>
-                    <input
-                      id="edit-prod-title"
-                      type="text"
-                      required
-                      value={titleDraft}
-                      onChange={(e) => setTitleDraft(e.target.value)}
-                      className="aura-input"
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="edit-prod-desc" className="block text-xs font-semibold text-ink mb-1">
-                      Descripción visible en la página del producto
-                    </label>
-                    <textarea
-                      id="edit-prod-desc"
-                      rows={4}
-                      placeholder="Describe materiales, medidas, estilo y ocasión de uso en español claro..."
-                      value={descDraft}
-                      onChange={(e) => setDescDraft(e.target.value)}
-                      className="aura-input"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex justify-between text-xs mb-1">
-                      <label htmlFor="edit-seo-title" className="font-semibold text-ink">
-                        Título SEO (para Google y WhatsApp)
-                      </label>
-                      <span className={seoTitleDraft.length > 60 ? "text-red-700 font-semibold" : "text-inkMuted"}>
-                        {seoTitleDraft.length} / 60 caracteres
-                      </span>
-                    </div>
-                    <input
-                      id="edit-seo-title"
-                      type="text"
-                      placeholder="Ej: Pulsera 7 Chakras Piedra Natural | Aura Jewelry Colombia"
-                      value={seoTitleDraft}
-                      onChange={(e) => setSeoTitleDraft(e.target.value)}
-                      className="aura-input"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex justify-between text-xs mb-1">
-                      <label htmlFor="edit-seo-desc" className="font-semibold text-ink">
-                        Meta Description SEO (resumen en buscadores y vista previa)
-                      </label>
-                      <span className={seoDescDraft.length > 155 ? "text-red-700 font-semibold" : "text-inkMuted"}>
-                        {seoDescDraft.length} / 155 caracteres
-                      </span>
-                    </div>
-                    <textarea
-                      id="edit-seo-desc"
-                      rows={2}
-                      placeholder="Ej: Compra Pulsera 7 Chakras desde $ 149.000 COP. Envío en Colombia y asesoría por WhatsApp."
-                      value={seoDescDraft}
-                      onChange={(e) => setSeoDescDraft(e.target.value)}
-                      className="aura-input"
-                    />
+                {/* Variantes existentes editables */}
+                <div className="space-y-2.5">
+                  <p className="text-xs font-semibold text-ink">
+                    Variantes actuales ({variantModalProduct.variants.length})
+                  </p>
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {variantModalProduct.variants.map((vr) => {
+                      const d = variantRowDrafts[vr.id] || {
+                        title: vr.title,
+                        color: vr.color,
+                        size: vr.size || "",
+                        priceCop: String(vr.price_cop),
+                        inventoryQty: String(vr.inventory_qty),
+                      };
+                      return (
+                        <div
+                          key={vr.id}
+                          className="p-3 rounded-md border border-sandBorder bg-ivory grid grid-cols-2 sm:grid-cols-12 gap-2 items-end text-xs"
+                        >
+                          <div className="col-span-2 sm:col-span-3">
+                            <label className="block text-[11px] text-inkMuted mb-0.5">
+                              Nombre visible ({vr.sku})
+                            </label>
+                            <input
+                              type="text"
+                              value={d.title}
+                              onChange={(e) =>
+                                setVariantRowDrafts((prev) => ({
+                                  ...prev,
+                                  [vr.id]: { ...d, title: e.target.value },
+                                }))
+                              }
+                              className="aura-input text-xs"
+                            />
+                          </div>
+                          <div className="col-span-1 sm:col-span-2">
+                            <label className="block text-[11px] text-inkMuted mb-0.5">
+                              Color
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Ej: Dorado"
+                              value={d.color}
+                              onChange={(e) =>
+                                setVariantRowDrafts((prev) => ({
+                                  ...prev,
+                                  [vr.id]: { ...d, color: e.target.value },
+                                }))
+                              }
+                              className="aura-input text-xs"
+                            />
+                          </div>
+                          <div className="col-span-1 sm:col-span-2">
+                            <label className="block text-[11px] text-inkMuted mb-0.5">
+                              Talla / Medida
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Ej: Talla 7"
+                              value={d.size}
+                              onChange={(e) =>
+                                setVariantRowDrafts((prev) => ({
+                                  ...prev,
+                                  [vr.id]: { ...d, size: e.target.value },
+                                }))
+                              }
+                              className="aura-input text-xs"
+                            />
+                          </div>
+                          <div className="col-span-1 sm:col-span-2">
+                            <label className="block text-[11px] text-inkMuted mb-0.5">
+                              Precio COP
+                            </label>
+                            <input
+                              type="number"
+                              value={d.priceCop}
+                              onChange={(e) =>
+                                setVariantRowDrafts((prev) => ({
+                                  ...prev,
+                                  [vr.id]: { ...d, priceCop: e.target.value },
+                                }))
+                              }
+                              className="aura-input text-xs"
+                            />
+                          </div>
+                          <div className="col-span-1 sm:col-span-1">
+                            <label className="block text-[11px] text-inkMuted mb-0.5">
+                              Stock
+                            </label>
+                            <input
+                              type="number"
+                              value={d.inventoryQty}
+                              onChange={(e) =>
+                                setVariantRowDrafts((prev) => ({
+                                  ...prev,
+                                  [vr.id]: { ...d, inventoryQty: e.target.value },
+                                }))
+                              }
+                              className="aura-input text-xs"
+                            />
+                          </div>
+                          <div className="col-span-2 sm:col-span-2 flex gap-1.5">
+                            <button
+                              type="button"
+                              disabled={savingVariantModal}
+                              onClick={() => void handleUpdateModalVariant(vr.id)}
+                              className="flex-1 min-h-[40px] px-2 rounded bg-ink text-ivory text-xs font-semibold hover:bg-inkMuted disabled:opacity-50"
+                            >
+                              Guardar
+                            </button>
+                            {variantModalProduct.variants.length > 1 && (
+                              <button
+                                type="button"
+                                disabled={savingVariantModal}
+                                onClick={() => void handleDeleteModalVariant(vr.id)}
+                                className="min-h-[40px] px-2.5 rounded border border-red-300 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50"
+                              >
+                                Quitar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
-                <div className="lg:col-span-5 space-y-4">
-                  <div className="p-4 rounded-lg bg-ivory border border-sandBorder space-y-2">
-                    <p className="text-xs font-semibold text-goldDark">
-                      Vista previa en Google y WhatsApp
-                    </p>
-                    <p className="text-xs text-green-800 font-mono truncate">
-                      aurajewelry.co/productos/{editingDescProduct.handle}
-                    </p>
-                    <p className="text-base font-semibold text-blue-900 leading-snug">
-                      {seoTitleDraft.trim() || `${titleDraft || editingDescProduct.title} | Aura Jewelry Colombia`}
-                    </p>
-                    <p className="text-xs text-inkMuted leading-relaxed">
-                      {seoDescDraft.trim() || descDraft.trim() || "Agrega una meta description para controlar el resumen visible cuando compartan este producto."}
-                    </p>
+                {/* Agregar nueva talla o color */}
+                <form
+                  onSubmit={handleAddProductVariant}
+                  className="p-4 rounded-lg bg-sand/60 border border-sandBorder space-y-3"
+                >
+                  <p className="text-sm font-semibold text-ink">
+                    Agregar nueva talla o color
+                  </p>
+
+                  <div className="flex flex-wrap gap-1.5 items-center text-xs">
+                    <span className="text-inkMuted font-medium">Tallas rápidas:</span>
+                    {["Talla 6", "Talla 7", "Talla 8", "16 cm", "18 cm", "20 cm"].map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setNewVarSize(sz)}
+                        className={`px-2.5 py-1 rounded border text-xs ${
+                          newVarSize === sz
+                            ? "bg-ink text-ivory border-ink"
+                            : "bg-white text-ink border-sandBorder hover:bg-sand"
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={savingDesc}
-                    className="w-full min-h-[44px] px-5 rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted disabled:opacity-50"
-                  >
-                    {savingDesc ? "Guardando en Medusa..." : "Guardar descripción y SEO"}
-                  </button>
-                </div>
+                  <div className="flex flex-wrap gap-1.5 items-center text-xs">
+                    <span className="text-inkMuted font-medium">Colores rápidos:</span>
+                    {["Dorado", "Plateado", "Oro Rosa", "Negro", "Esmeralda"].map((col) => (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => setNewVarColor(col)}
+                        className={`px-2.5 py-1 rounded border text-xs ${
+                          newVarColor === col
+                            ? "bg-gold text-white border-gold"
+                            : "bg-white text-ink border-sandBorder hover:bg-sand"
+                        }`}
+                      >
+                        {col}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
+                    <div>
+                      <label htmlFor="new-var-color" className="block font-semibold text-ink mb-1">
+                        Color
+                      </label>
+                      <input
+                        id="new-var-color"
+                        type="text"
+                        placeholder="Ej: Oro Rosa"
+                        value={newVarColor}
+                        onChange={(e) => setNewVarColor(e.target.value)}
+                        className="aura-input text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="new-var-size" className="block font-semibold text-ink mb-1">
+                        Talla / Medida
+                      </label>
+                      <input
+                        id="new-var-size"
+                        type="text"
+                        placeholder="Ej: Talla 7"
+                        value={newVarSize}
+                        onChange={(e) => setNewVarSize(e.target.value)}
+                        className="aura-input text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="new-var-title" className="block font-semibold text-ink mb-1">
+                        Nombre (opcional)
+                      </label>
+                      <input
+                        id="new-var-title"
+                        type="text"
+                        placeholder="Auto: Color · Talla"
+                        value={newVarTitle}
+                        onChange={(e) => setNewVarTitle(e.target.value)}
+                        className="aura-input text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="new-var-price" className="block font-semibold text-ink mb-1">
+                        Precio COP
+                      </label>
+                      <input
+                        id="new-var-price"
+                        type="number"
+                        required
+                        value={newVarPrice}
+                        onChange={(e) => setNewVarPrice(e.target.value)}
+                        className="aura-input text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="new-var-qty" className="block font-semibold text-ink mb-1">
+                        Stock inicial
+                      </label>
+                      <input
+                        id="new-var-qty"
+                        type="number"
+                        required
+                        value={newVarQty}
+                        onChange={(e) => setNewVarQty(e.target.value)}
+                        className="aura-input text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <input
+                      type="text"
+                      aria-label="SKU personalizado opcional"
+                      placeholder="SKU opcional (se genera automático si lo dejas vacío)"
+                      value={newVarSku}
+                      onChange={(e) => setNewVarSku(e.target.value)}
+                      className="aura-input text-xs sm:max-w-xs font-mono"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingVariantModal || (!newVarColor.trim() && !newVarSize.trim() && !newVarTitle.trim())}
+                      className="min-h-[44px] px-5 rounded-md bg-gold text-white text-xs font-semibold hover:bg-goldDark disabled:opacity-50"
+                    >
+                      {savingVariantModal ? "Agregando..." : "Agregar talla / color al producto"}
+                    </button>
+                  </div>
+                </form>
               </div>
-            </form>
+            </div>
           )}
 
           <div className="overflow-x-auto bg-white border border-sandBorder rounded-lg">
@@ -1102,7 +1559,7 @@ export default function AdminDashboardPage() {
               </thead>
               <tbody className="divide-y divide-sandBorder">
                 {data.products.flatMap((p) =>
-                  p.variants.map((v, vIdx) => {
+                  p.variants.map((v) => {
                     const draft = editingDraft[v.id] || {
                       priceCop: String(v.price_cop),
                       inventoryQty: String(v.inventory_qty),
@@ -1130,7 +1587,10 @@ export default function AdminDashboardPage() {
                           <p className="font-mono text-xs font-semibold text-ink">
                             {v.sku}
                           </p>
-                          <p className="text-xs text-inkMuted">{v.title}</p>
+                          <p className="text-xs text-inkMuted">
+                            {v.title}
+                            {v.size ? ` · ${v.size}` : ""}
+                          </p>
                         </td>
                         <td className="p-3">
                           <input
@@ -1178,24 +1638,29 @@ export default function AdminDashboardPage() {
                           />
                         </td>
                         <td className="p-3">
-                          <div className="flex flex-wrap gap-2">
+                          <div className="flex flex-wrap gap-1.5">
                             <button
                               type="button"
                               disabled={savingId === v.id}
                               onClick={() => void handleSaveVariant(p.id, v.id)}
-                              className="min-h-[44px] px-4 rounded-md bg-ink text-ivory text-xs font-semibold hover:bg-inkMuted disabled:opacity-50 whitespace-nowrap"
+                              className="min-h-[44px] px-3 rounded-md bg-ink text-ivory text-xs font-semibold hover:bg-inkMuted disabled:opacity-50 whitespace-nowrap"
                             >
                               {savingId === v.id ? "Guardando..." : "Guardar"}
                             </button>
-                            {vIdx === 0 && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDescEditor(p)}
-                                className="min-h-[44px] px-3 rounded-md border border-sandBorder bg-ivory text-xs font-semibold text-ink hover:bg-sand whitespace-nowrap"
-                              >
-                                {p.description ? "Editar descripción / SEO" : "Agregar descripción"}
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDescEditor(p)}
+                              className="min-h-[44px] px-3 rounded-md border border-sandBorder bg-ivory text-xs font-semibold text-ink hover:bg-sand whitespace-nowrap"
+                            >
+                              Descripción y SEO
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenVariantModal(p)}
+                              className="min-h-[44px] px-3 rounded-md border border-gold bg-white text-xs font-semibold text-goldDark hover:bg-sand whitespace-nowrap"
+                            >
+                              Tallas y Colores
+                            </button>
                           </div>
                         </td>
                       </tr>
