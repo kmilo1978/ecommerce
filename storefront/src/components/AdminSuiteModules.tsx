@@ -16,6 +16,7 @@ import {
   WhatsAppAlertLog,
   WhatsAppAlertSettings,
 } from "@/lib/medusa";
+import { AdminAgentHub } from "@/components/AdminAgentHub";
 
 export type SuiteTabId =
   | "inventory"
@@ -25,7 +26,8 @@ export type SuiteTabId =
   | "alerts"
   | "roles"
   | "pixels"
-  | "reviews";
+  | "reviews"
+  | "agents_hub";
 
 type OrderLite = {
   id: string;
@@ -1835,6 +1837,12 @@ export function AdminSuiteModules({
             )}
           </div>
         </div>
+      )}
+      {/* ======================================================= */}
+      {/* TAB: CONECTAR AGENTES (HTTP / MCP)                      */}
+      {/* ======================================================= */}
+      {activeTab === "agents_hub" && (
+        <AdminAgentHub onStatusMessage={onStatusMessage} />
       )}
     </div>
   );

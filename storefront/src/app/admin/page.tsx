@@ -99,6 +99,7 @@ type AdminTab =
   | "roles"
   | "pixels"
   | "reviews"
+  | "agents_hub"
   | "brand"
   | "orders"
   | "chats"
@@ -113,6 +114,7 @@ const SUITE_TABS: SuiteTabId[] = [
   "roles",
   "pixels",
   "reviews",
+  "agents_hub",
 ];
 
 export default function AdminDashboardPage() {
@@ -1171,6 +1173,7 @@ export default function AdminDashboardPage() {
             ["roles", "Roles y Vendedor"],
             ["pixels", "Píxeles Tracking"],
             ["reviews", "Reseñas y Cuentas"],
+            ["agents_hub", "Conectar Agentes (HTTP / MCP)"],
             ["brand", "Marca y Personalización"],
             ["orders", "Pedidos y leads"],
             ["chats", "Conversaciones WhatsApp"],
