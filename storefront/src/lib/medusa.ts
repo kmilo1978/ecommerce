@@ -1,0 +1,303 @@
+export const MEDUSA_BACKEND_URL =
+  process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL || "http://localhost:9000";
+
+export const MEDUSA_PUBLISHABLE_KEY =
+  process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY || "";
+
+export type RichVariant = {
+  id: string;
+  title: string;
+  sku: string;
+  color: string;
+  price_cop: number;
+  compare_at_price_cop: number | null;
+  price_usd: number | null;
+  discount_pct: number;
+  inventory_qty: number;
+  inventory_item_id: string | null;
+  inventory_level_id: string | null;
+  location_id: string | null;
+  simulated_demo_data: boolean;
+};
+
+export type RichProduct = {
+  id: string;
+  base_sku: string;
+  handle: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  category: string;
+  category_handle: string;
+  material: string;
+  color: string;
+  images: string[];
+  thumbnail: string;
+  variants: RichVariant[];
+  min_price_cop: number;
+  max_discount_pct: number;
+  total_inventory: number;
+  simulated_demo_data: boolean;
+};
+
+export type CatalogResponse = {
+  brand: string;
+  demo_notice: string;
+  currency: string;
+  region_id: string | null;
+  categories: { id: string; name: string; handle: string; description: string }[];
+  shipping_options: {
+    id: string;
+    name: string;
+    prices?: { amount: number; currency_code: string }[];
+  }[];
+  count: number;
+  products: RichProduct[];
+};
+
+export type CartLineItem = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  thumbnail?: string;
+  quantity: number;
+  unit_price: number;
+  variant_id: string;
+  variant_sku?: string;
+  variant_title?: string;
+  product_handle?: string;
+  total?: number;
+};
+
+export type CartData = {
+  id: string;
+  currency_code: string;
+  email?: string;
+  subtotal: number;
+  item_subtotal?: number;
+  discount_total?: number;
+  shipping_total: number;
+  tax_total: number;
+  total: number;
+  items: CartLineItem[];
+  promotions?: {
+    id: string;
+    code?: string;
+    application_method?: { type?: string; value?: number };
+  }[];
+  shipping_methods?: { id: string; name: string; amount: number }[];
+  completed_at?: string | null;
+};
+
+export type DemoPromotion = {
+  id: string;
+  code: string;
+  status: string;
+  discount_type: "percentage" | "fixed";
+  value: number;
+  title: string;
+  description: string;
+  is_featured_in_cart: boolean;
+  created_at: string;
+};
+
+export type UpsellItem = {
+  product: RichProduct;
+  reason: string;
+};
+
+export function formatCop(amount: number | null | undefined): string {
+  const num = Number(amount || 0);
+  return (
+    new Intl.NumberFormat("es-CO", {
+      style: "currency",
+      currency: "COP",
+      maximumFractionDigits: 0,
+    }).format(num) + " COP"
+  );
+}
+
+export function resolveImageUrl(url?: string | null): string {
+  if (!url) return "";
+  const match = url.match(/(AURA-\d{3}-(?:main|lifestyle|detail)\.webp)/i);
+  if (match) {
+    return `/images/products/${match[1]}`;
+  }
+  return url;
+}
+
+export async function fetchAuraCatalog(params?: {
+  q?: string;
+  category?: string;
+  maxPriceCop?: number;
+  discounted?: boolean;
+}): Promise<CatalogResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.category) qs.set("category", params.category);
+  if (params?.maxPriceCop) qs.set("max_price_cop", String(params.maxPriceCop));
+  if (params?.discounted) qs.set("discounted", "true");
+
+  const res = await fetch(
+    `${MEDUSA_BACKEND_URL}/store/aura-catalog${qs.toString() ? `?${qs}` : ""}`,
+    {
+      headers: {
+        "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+      },
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Error consultando catálogo de Medusa (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchCart(cartId: string): Promise<CartData | null> {
+  const res = await fetch(`${MEDUSA_BACKEND_URL}/store/carts/${cartId}`, {
+    headers: {
+      "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  return data.cart || null;
+}
+
+export async function createOrAddCart(params: {
+  cartId?: string | null;
+  variantId: string;
+  quantity?: number;
+}): Promise<CartData> {
+  if (params.cartId) {
+    const res = await fetch(
+      `${MEDUSA_BACKEND_URL}/agent/tools/add_to_cart`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cart_id: params.cartId,
+          variant_id: params.variantId,
+          quantity: params.quantity || 1,
+        }),
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      return data.cart;
+    }
+  }
+
+  const res = await fetch(`${MEDUSA_BACKEND_URL}/agent/tools/create_cart`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      items: [{ variant_id: params.variantId, quantity: params.quantity || 1 }],
+    }),
+  });
+  if (!res.ok) {
+    throw new Error("No fue posible crear el carrito en Medusa.");
+  }
+  const data = await res.json();
+  return data.cart;
+}
+
+export async function updateCartItemQty(
+  cartId: string,
+  lineItemId: string,
+  quantity: number
+): Promise<CartData | null> {
+  if (quantity <= 0) {
+    const res = await fetch(
+      `${MEDUSA_BACKEND_URL}/store/carts/${cartId}/line-items/${lineItemId}`,
+      {
+        method: "DELETE",
+        headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
+      }
+    );
+    if (!res.ok) return fetchCart(cartId);
+    const data = await res.json();
+    return data.parent || fetchCart(cartId);
+  }
+
+  const res = await fetch(
+    `${MEDUSA_BACKEND_URL}/store/carts/${cartId}/line-items/${lineItemId}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+      },
+      body: JSON.stringify({ quantity }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error("No se pudo actualizar la cantidad del producto.");
+  }
+  const data = await res.json();
+  return data.cart || fetchCart(cartId);
+}
+
+
+export async function fetchCartUpsell(cartId?: string | null): Promise<UpsellItem[]> {
+  const qs = cartId ? `?cart_id=${encodeURIComponent(cartId)}` : "";
+  const res = await fetch(`${MEDUSA_BACKEND_URL}/store/cart-upsell${qs}`, {
+    headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
+    cache: "no-store",
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.recommendations || [];
+}
+
+export async function fetchActivePromotions(): Promise<DemoPromotion[]> {
+  const res = await fetch(`${MEDUSA_BACKEND_URL}/store/cart-promotions`, {
+    headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
+    cache: "no-store",
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.promotions || [];
+}
+
+export async function applyCartPromotion(
+  cartId: string,
+  code: string,
+  action: "add" | "remove" = "add"
+): Promise<CartData> {
+  const res = await fetch(`${MEDUSA_BACKEND_URL}/store/cart-promotions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+    },
+    body: JSON.stringify({ cart_id: cartId, code, action }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.message || "No se pudo aplicar el código promocional.");
+  }
+  return data.cart;
+}
+
+export async function sendAbandonedHeartbeat(params: {
+  cartId: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+}): Promise<void> {
+  await fetch(`${MEDUSA_BACKEND_URL}/store/abandoned-carts/heartbeat`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+    },
+    body: JSON.stringify({
+      cart_id: params.cartId,
+      customer_name: params.customerName,
+      customer_phone: params.customerPhone,
+      customer_email: params.customerEmail,
+    }),
+  });
+}

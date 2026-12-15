@@ -1,0 +1,1701 @@
+import { MedusaContainer } from "@medusajs/framework/types";
+import {
+  ContainerRegistrationKeys,
+  Modules,
+  PromotionActions,
+} from "@medusajs/framework/utils";
+import {
+  addShippingMethodToCartWorkflow,
+  addToCartWorkflow,
+  completeCartWorkflow,
+  createCartWorkflow,
+  createPaymentCollectionForCartWorkflow,
+  createPaymentSessionsWorkflow,
+  createPromotionsWorkflow,
+  deletePromotionsWorkflow,
+  updateCartPromotionsWorkflow,
+  updateCartWorkflow,
+  updateInventoryLevelsWorkflow,
+  updateProductsWorkflow,
+  updateProductVariantsWorkflow,
+  updatePromotionsWorkflow,
+} from "@medusajs/medusa/core-flows";
+
+export type RichVariant = {
+  id: string;
+  title: string;
+  sku: string;
+  color: string;
+  price_cop: number;
+  compare_at_price_cop: number | null;
+  price_usd: number | null;
+  discount_pct: number;
+  inventory_qty: number;
+  inventory_item_id: string | null;
+  inventory_level_id: string | null;
+  location_id: string | null;
+  simulated_demo_data: boolean;
+};
+
+export type RichProduct = {
+  id: string;
+  base_sku: string;
+  handle: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  category: string;
+  category_handle: string;
+  material: string;
+  color: string;
+  images: string[];
+  thumbnail: string;
+  variants: RichVariant[];
+  min_price_cop: number;
+  max_discount_pct: number;
+  total_inventory: number;
+  simulated_demo_data: boolean;
+};
+
+const PRODUCT_GRAPH_FIELDS = [
+  "id",
+  "title",
+  "subtitle",
+  "description",
+  "handle",
+  "status",
+  "thumbnail",
+  "metadata",
+  "images.id",
+  "images.url",
+  "categories.id",
+  "categories.name",
+  "categories.handle",
+  "variants.id",
+  "variants.title",
+  "variants.sku",
+  "variants.metadata",
+  "variants.prices.amount",
+  "variants.prices.currency_code",
+  "variants.inventory_items.inventory_item_id",
+  "variants.inventory_items.inventory.id",
+  "variants.inventory_items.inventory.location_levels.id",
+  "variants.inventory_items.inventory.location_levels.location_id",
+  "variants.inventory_items.inventory.location_levels.stocked_quantity",
+  "variants.inventory_items.inventory.location_levels.reserved_quantity",
+];
+
+let tablesReady = false;
+
+export async function ensureDemoTables(container: MedusaContainer): Promise<void> {
+  if (tablesReady) return;
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_leads (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT,
+      email TEXT,
+      interest TEXT,
+      source TEXT DEFAULT 'whatsapp_simulator',
+      cart_id TEXT,
+      metadata JSONB DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_conversations (
+      id SERIAL PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      message TEXT NOT NULL,
+      intent TEXT,
+      cart_id TEXT,
+      order_id TEXT,
+      payload JSONB DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_promotion_meta (
+      promotion_id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT,
+      is_featured_in_cart BOOLEAN DEFAULT false,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_abandoned_carts (
+      cart_id TEXT PRIMARY KEY,
+      customer_name TEXT,
+      customer_phone TEXT,
+      customer_email TEXT,
+      status TEXT DEFAULT 'abandoned',
+      recovery_promo_code TEXT,
+      recovery_message TEXT,
+      last_activity_at TIMESTAMPTZ DEFAULT NOW(),
+      recovered_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
+  tablesReady = true;
+}
+
+export function formatCop(amount: number): string {
+  return new Intl.NumberFormat("es-CO", {
+    style: "currency",
+    currency: "COP",
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
+function normalizeText(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+export async function getRichCatalog(
+  container: MedusaContainer,
+  filters?: {
+    query?: string;
+    category?: string;
+    maxPriceCop?: number;
+    minPriceCop?: number;
+    onlyDiscounted?: boolean;
+    onlyInStock?: boolean;
+  }
+): Promise<RichProduct[]> {
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const { data: rawProducts } = await query.graph({
+    entity: "product",
+    fields: PRODUCT_GRAPH_FIELDS,
+    filters: { status: "published" },
+  });
+
+  const mapped: RichProduct[] = (rawProducts as Record<string, unknown>[]).map(
+    (p) => {
+      const meta = (p.metadata as Record<string, unknown>) || {};
+      const cats = (p.categories as { name: string; handle: string }[]) || [];
+      const primaryCat = cats[0] || { name: "Joyería", handle: "joyeria" };
+      const rawImgs = ((p.images as { url: string }[]) || []).map((i) => i.url);
+      const thumb = (p.thumbnail as string) || rawImgs[0] || "";
+      const rawVariants = (p.variants as Record<string, unknown>[]) || [];
+
+      const variants: RichVariant[] = rawVariants.map((v) => {
+        const vMeta = (v.metadata as Record<string, unknown>) || {};
+        const prices =
+          (v.prices as { amount: number; currency_code: string }[]) || [];
+        const copObj = prices.find(
+          (pr) => pr.currency_code?.toLowerCase() === "cop"
+        );
+        const usdObj = prices.find(
+          (pr) => pr.currency_code?.toLowerCase() === "usd"
+        );
+        const priceCop = Number(copObj?.amount || 0);
+        const compareCop = vMeta.compare_at_price_cop
+          ? Number(vMeta.compare_at_price_cop)
+          : null;
+        const discountPct =
+          compareCop && compareCop > priceCop
+            ? Math.round((1 - priceCop / compareCop) * 100)
+            : Number(vMeta.discount_pct || 0);
+
+        const invItems =
+          (v.inventory_items as {
+            inventory_item_id: string;
+            inventory?: {
+              id: string;
+              location_levels?: {
+                id: string;
+                location_id: string;
+                stocked_quantity: number;
+                reserved_quantity: number;
+              }[];
+            };
+          }[]) || [];
+        const firstInv = invItems[0];
+        const level = firstInv?.inventory?.location_levels?.[0];
+        const available = level
+          ? Math.max(
+              0,
+              Number(level.stocked_quantity || 0) -
+                Number(level.reserved_quantity || 0)
+            )
+          : 0;
+
+        return {
+          id: String(v.id),
+          title: String(v.title || "Única"),
+          sku: String(v.sku || ""),
+          color: String(vMeta.color || meta.color || v.title || ""),
+          price_cop: priceCop,
+          compare_at_price_cop: compareCop,
+          price_usd: usdObj ? Number(usdObj.amount) : null,
+          discount_pct: discountPct,
+          inventory_qty: available,
+          inventory_item_id: firstInv?.inventory_item_id || null,
+          inventory_level_id: level?.id || null,
+          location_id: level?.location_id || null,
+          simulated_demo_data: true,
+        };
+      });
+
+      const minPrice = variants.length
+        ? Math.min(...variants.map((v) => v.price_cop))
+        : 0;
+      const maxDiscount = variants.length
+        ? Math.max(...variants.map((v) => v.discount_pct))
+        : 0;
+      const totalInv = variants.reduce((acc, v) => acc + v.inventory_qty, 0);
+
+      return {
+        id: String(p.id),
+        base_sku: String(meta.base_sku || ""),
+        handle: String(p.handle || ""),
+        title: String(p.title || ""),
+        subtitle: String(p.subtitle || ""),
+        description: String(p.description || ""),
+        category: primaryCat.name,
+        category_handle: primaryCat.handle,
+        material: String(meta.material || ""),
+        color: String(meta.color || ""),
+        images: rawImgs.length ? rawImgs : thumb ? [thumb] : [],
+        thumbnail: thumb,
+        variants,
+        min_price_cop: minPrice,
+        max_discount_pct: maxDiscount,
+        total_inventory: totalInv,
+        simulated_demo_data: true,
+      };
+    }
+  );
+
+  return mapped.filter((p) => {
+    if (filters?.category) {
+      const catNorm = normalizeText(filters.category);
+      if (
+        normalizeText(p.category_handle) !== catNorm &&
+        normalizeText(p.category) !== catNorm &&
+        !normalizeText(p.category).includes(catNorm)
+      ) {
+        return false;
+      }
+    }
+    if (filters?.query) {
+      const qNorm = normalizeText(filters.query);
+      const words = qNorm.split(/\s+/).filter((w) => w.length >= 2);
+      const haystack = normalizeText(
+        `${p.title} ${p.description} ${p.category} ${p.material} ${p.color} ${p.base_sku} ${p.variants.map((v) => `${v.sku} ${v.title}`).join(" ")}`
+      );
+      const matches = words.every((w) => haystack.includes(w));
+      if (!matches) return false;
+    }
+    if (filters?.maxPriceCop && p.min_price_cop > filters.maxPriceCop) {
+      return false;
+    }
+    if (filters?.minPriceCop && p.min_price_cop < filters.minPriceCop) {
+      return false;
+    }
+    if (filters?.onlyDiscounted && p.max_discount_pct <= 0) {
+      return false;
+    }
+    if (filters?.onlyInStock && p.total_inventory <= 0) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export async function findProductOrVariant(
+  container: MedusaContainer,
+  identifier: string,
+  preferredVariant?: string
+): Promise<{ product: RichProduct; variant: RichVariant } | null> {
+  const catalog = await getRichCatalog(container);
+  const idNorm = normalizeText(identifier);
+
+  let matchedProduct = catalog.find(
+    (p) =>
+      p.id === identifier ||
+      p.handle === identifier ||
+      p.base_sku.toLowerCase() === identifier.toLowerCase() ||
+      p.variants.some(
+        (v) => v.id === identifier || v.sku.toLowerCase() === identifier.toLowerCase()
+      )
+  );
+
+  if (!matchedProduct) {
+    matchedProduct = catalog.find((p) =>
+      normalizeText(p.title).includes(idNorm)
+    );
+  }
+
+  if (!matchedProduct) {
+    const tokens = idNorm.split(/\s+/).filter((t) => t.length >= 3);
+    if (tokens.length) {
+      matchedProduct = catalog.find((p) => {
+        const hay = normalizeText(`${p.title} ${p.description} ${p.material}`);
+        return tokens.some((t) => hay.includes(t));
+      });
+    }
+  }
+
+  if (!matchedProduct || !matchedProduct.variants.length) return null;
+
+  let matchedVariant = matchedProduct.variants.find(
+    (v) => v.id === identifier || v.sku.toLowerCase() === identifier.toLowerCase()
+  );
+  if (!matchedVariant && preferredVariant) {
+    const prefNorm = normalizeText(preferredVariant);
+    matchedVariant = matchedProduct.variants.find(
+      (v) =>
+        normalizeText(v.title).includes(prefNorm) ||
+        normalizeText(v.color).includes(prefNorm)
+    );
+  }
+  if (!matchedVariant) {
+    matchedVariant =
+      matchedProduct.variants.find((v) => v.inventory_qty > 0) ||
+      matchedProduct.variants[0];
+  }
+
+  return { product: matchedProduct, variant: matchedVariant };
+}
+
+export async function getColombiaRegion(container: MedusaContainer) {
+  const regionService = container.resolve(Modules.REGION);
+  const regions = await regionService.listRegions({ currency_code: "cop" });
+  if (regions.length) return regions[0];
+  const all = await regionService.listRegions();
+  return all[0];
+}
+
+export async function getCartDetails(
+  container: MedusaContainer,
+  cartId: string
+) {
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const { data } = await query.graph({
+    entity: "cart",
+    fields: [
+      "id",
+      "currency_code",
+      "email",
+      "subtotal",
+      "item_subtotal",
+      "discount_total",
+      "shipping_total",
+      "tax_total",
+      "total",
+      "region_id",
+      "completed_at",
+      "shipping_address.*",
+      "shipping_methods.*",
+      "items.*",
+      "promotions.*",
+      "payment_collection.id",
+      "payment_collection.amount",
+      "payment_collection.status",
+      "payment_collection.payment_sessions.*",
+    ],
+    filters: { id: cartId },
+  });
+  return (data as Record<string, unknown>[])[0] || null;
+}
+
+export async function createAndPopulateCart(
+  container: MedusaContainer,
+  items?: { variant_id: string; quantity: number }[],
+  email?: string
+) {
+  const region = await getColombiaRegion(container);
+  const salesChannelService = container.resolve(Modules.SALES_CHANNEL);
+  const channels = await salesChannelService.listSalesChannels();
+
+  const { result: cart } = await createCartWorkflow(container).run({
+    input: {
+      region_id: region.id,
+      currency_code: "cop",
+      email: email || undefined,
+      sales_channel_id: channels[0]?.id,
+      items: items?.length ? items : undefined,
+    },
+  });
+
+  return getCartDetails(container, cart.id);
+}
+
+export async function addItemsToCart(
+  container: MedusaContainer,
+  cartId: string,
+  items: { variant_id: string; quantity: number }[]
+) {
+  await addToCartWorkflow(container).run({
+    input: {
+      cart_id: cartId,
+      items,
+    },
+  });
+  return getCartDetails(container, cartId);
+}
+
+export async function prepareCheckoutForCart(
+  container: MedusaContainer,
+  params: {
+    cartId: string;
+    email?: string;
+    firstName?: string;
+    lastName?: string;
+    phone?: string;
+    address1?: string;
+    city?: string;
+    shippingOptionId?: string;
+    completeOrder?: boolean;
+  }
+) {
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const existingCart = await getCartDetails(container, params.cartId);
+  if (!existingCart) {
+    throw new Error(`Carrito no encontrado: ${params.cartId}`);
+  }
+
+  await updateCartWorkflow(container).run({
+    input: {
+      id: params.cartId,
+      email: params.email || (existingCart.email as string) || "demo.cliente@aurajewelry.co",
+      shipping_address: {
+        first_name: params.firstName || "Cliente",
+        last_name: params.lastName || "Demo Aura",
+        phone: params.phone || "+57 300 000 0000",
+        address_1: params.address1 || "Calle 85 # 12-40 (Dirección Demo)",
+        city: params.city || "Bogotá",
+        country_code: "co",
+        postal_code: "110221",
+      },
+    },
+  });
+
+  const existingShippingMethods =
+    (existingCart.shipping_methods as unknown[]) || [];
+  if (!existingShippingMethods.length) {
+    const { data: shippingOptions } = await query.graph({
+      entity: "shipping_option",
+      fields: ["id", "name"],
+    });
+    const chosenOptionId =
+      params.shippingOptionId ||
+      (shippingOptions as { id: string }[])[0]?.id;
+
+    if (chosenOptionId) {
+      await addShippingMethodToCartWorkflow(container).run({
+        input: {
+          cart_id: params.cartId,
+          options: [{ id: chosenOptionId }],
+        },
+      });
+    }
+  }
+
+  let updatedCart = await getCartDetails(container, params.cartId);
+  let payColId = (updatedCart?.payment_collection as { id?: string } | null)?.id;
+
+  if (!payColId) {
+    const { result: payCol } = await createPaymentCollectionForCartWorkflow(
+      container
+    ).run({
+      input: { cart_id: params.cartId },
+    });
+    payColId = payCol.id;
+  }
+
+  updatedCart = await getCartDetails(container, params.cartId);
+  const existingSessions =
+    ((updatedCart?.payment_collection as { payment_sessions?: unknown[] } | null)
+      ?.payment_sessions as unknown[]) || [];
+  if (payColId && !existingSessions.length) {
+    await createPaymentSessionsWorkflow(container).run({
+      input: {
+        payment_collection_id: payColId,
+        provider_id: "pp_system_default",
+      },
+    });
+  }
+
+  let completedOrder: Record<string, unknown> | null = null;
+  if (params.completeOrder) {
+    const { result: orderResult } = await completeCartWorkflow(container).run({
+      input: { id: params.cartId },
+    });
+    const { data: orders } = await query.graph({
+      entity: "order",
+      fields: [
+        "id",
+        "display_id",
+        "status",
+        "currency_code",
+        "email",
+        "subtotal",
+        "shipping_total",
+        "total",
+        "created_at",
+        "items.*",
+        "shipping_address.*",
+      ],
+      filters: { id: orderResult.id },
+    });
+    completedOrder = (orders as Record<string, unknown>[])[0] || null;
+    if (completedOrder) {
+      await markCartRecovered(container, params.cartId);
+    }
+  }
+
+  const storefrontUrl =
+    process.env.STOREFRONT_URL || "http://localhost:8000";
+  return {
+    cart: await getCartDetails(container, params.cartId),
+    checkout_url: `${storefrontUrl}/checkout?cart_id=${params.cartId}`,
+    order: completedOrder,
+  };
+}
+
+export async function getOrderSummary(
+  container: MedusaContainer,
+  identifier: string
+) {
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const fields = [
+    "id",
+    "display_id",
+    "status",
+    "currency_code",
+    "email",
+    "subtotal",
+    "shipping_total",
+    "total",
+    "created_at",
+    "items.*",
+    "shipping_address.*",
+  ];
+
+  let filters: Record<string, unknown> = {};
+  const trimmed = identifier.trim().replace(/^#/, "");
+  if (/^\d+$/.test(trimmed)) {
+    filters = { display_id: Number(trimmed) };
+  } else if (trimmed.includes("@")) {
+    filters = { email: trimmed };
+  } else if (trimmed.startsWith("order_")) {
+    filters = { id: trimmed };
+  }
+
+  const { data } = await query.graph({
+    entity: "order",
+    fields,
+    filters,
+  });
+
+  const orders = data as Record<string, unknown>[];
+  if (!orders.length && !Object.keys(filters).length) {
+    const { data: recent } = await query.graph({
+      entity: "order",
+      fields,
+    });
+    const sorted = (recent as Record<string, unknown>[]).sort(
+      (a, b) =>
+        new Date(String(b.created_at)).getTime() -
+        new Date(String(a.created_at)).getTime()
+    );
+    return sorted[0] || null;
+  }
+
+  return orders[0] || null;
+}
+
+export async function listAllOrders(container: MedusaContainer) {
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const { data } = await query.graph({
+    entity: "order",
+    fields: [
+      "id",
+      "display_id",
+      "status",
+      "currency_code",
+      "email",
+      "subtotal",
+      "shipping_total",
+      "total",
+      "created_at",
+      "items.*",
+      "shipping_address.*",
+    ],
+  });
+  return (data as Record<string, unknown>[]).sort(
+    (a, b) =>
+      new Date(String(b.created_at)).getTime() -
+      new Date(String(a.created_at)).getTime()
+  );
+}
+
+export async function createCommercialLead(
+  container: MedusaContainer,
+  input: {
+    name: string;
+    phone?: string;
+    email?: string;
+    interest?: string;
+    source?: string;
+    cart_id?: string;
+    metadata?: Record<string, unknown>;
+  }
+) {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<{ rows: unknown[] }>;
+  };
+  const id = `lead_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const res = await pg.raw(
+    `INSERT INTO aura_leads (id, name, phone, email, interest, source, cart_id, metadata)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+     RETURNING *`,
+    [
+      id,
+      input.name || "Cliente WhatsApp Demo",
+      input.phone || "",
+      input.email || "",
+      input.interest || "Consulta catálogo joyería",
+      input.source || "whatsapp_simulator",
+      input.cart_id || null,
+      JSON.stringify(input.metadata || {}),
+    ]
+  );
+  return res.rows[0];
+}
+
+export async function listLeads(container: MedusaContainer) {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{ rows: unknown[] }>;
+  };
+  const res = await pg.raw(
+    `SELECT * FROM aura_leads ORDER BY created_at DESC LIMIT 100`
+  );
+  return res.rows;
+}
+
+export async function saveConversationTurn(
+  container: MedusaContainer,
+  input: {
+    sessionId: string;
+    role: "user" | "assistant";
+    message: string;
+    intent?: string;
+    cartId?: string | null;
+    orderId?: string | null;
+    payload?: Record<string, unknown>;
+  }
+) {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+  await pg.raw(
+    `INSERT INTO aura_conversations (session_id, role, message, intent, cart_id, order_id, payload)
+     VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)`,
+    [
+      input.sessionId,
+      input.role,
+      input.message,
+      input.intent || null,
+      input.cartId || null,
+      input.orderId || null,
+      JSON.stringify(input.payload || {}),
+    ]
+  );
+}
+
+export async function listConversations(container: MedusaContainer) {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{ rows: unknown[] }>;
+  };
+  const res = await pg.raw(
+    `SELECT * FROM aura_conversations ORDER BY created_at DESC LIMIT 200`
+  );
+  return res.rows;
+}
+
+export async function updateCatalogProductDemo(
+  container: MedusaContainer,
+  input: {
+    productId: string;
+    variantId: string;
+    title?: string;
+    priceCop?: number;
+    inventoryQty?: number;
+    inventoryItemId?: string;
+    locationId?: string;
+    imageUrl?: string;
+  }
+) {
+  if (input.title || input.imageUrl) {
+    const updateData: Record<string, unknown> = { id: input.productId };
+    if (input.title) updateData.title = input.title;
+    if (input.imageUrl) {
+      updateData.thumbnail = input.imageUrl;
+      updateData.images = [{ url: input.imageUrl }];
+    }
+    await updateProductsWorkflow(container).run({
+      input: { products: [updateData as { id: string }] },
+    });
+  }
+
+  if (typeof input.priceCop === "number" && input.priceCop > 0) {
+    await updateProductVariantsWorkflow(container).run({
+      input: {
+        product_variants: [
+          {
+            id: input.variantId,
+            prices: [{ amount: input.priceCop, currency_code: "cop" }],
+          },
+        ],
+      },
+    });
+  }
+
+  if (
+    typeof input.inventoryQty === "number" &&
+    input.inventoryItemId &&
+    input.locationId
+  ) {
+    const query = container.resolve(ContainerRegistrationKeys.QUERY);
+    const { data: levels } = await query.graph({
+      entity: "inventory_level",
+      fields: ["id", "reserved_quantity"],
+      filters: {
+        inventory_item_id: input.inventoryItemId,
+        location_id: input.locationId,
+      },
+    });
+    const reserved = Number(
+      (levels as { reserved_quantity?: number }[])[0]?.reserved_quantity || 0
+    );
+
+    await updateInventoryLevelsWorkflow(container).run({
+      input: {
+        updates: [
+          {
+            inventory_item_id: input.inventoryItemId,
+            location_id: input.locationId,
+            stocked_quantity: Math.max(0, input.inventoryQty) + reserved,
+          },
+        ],
+      },
+    });
+  }
+}
+
+export async function processWhatsAppMessage(
+  container: MedusaContainer,
+  params: {
+    sessionId: string;
+    message: string;
+    cartId?: string | null;
+    lastProductHandle?: string | null;
+    customerName?: string;
+    customerPhone?: string;
+  }
+) {
+  const msg = params.message.trim();
+  const norm = normalizeText(msg);
+  let activeCartId = params.cartId || null;
+  let lastHandle = params.lastProductHandle || null;
+  let lastOrderId: string | null = null;
+
+  await saveConversationTurn(container, {
+    sessionId: params.sessionId,
+    role: "user",
+    message: msg,
+    cartId: activeCartId,
+  });
+
+  const catalog = await getRichCatalog(container);
+  let replyText = "";
+  let intent = "catalog_browse";
+  let productsShown: RichProduct[] = [];
+  let attachments: { title: string; url: string; caption: string }[] = [];
+  let cartSnapshot: Record<string, unknown> | null = null;
+  let orderSnapshot: Record<string, unknown> | null = null;
+  let checkoutUrl: string | null = null;
+
+  // 1. Consultar estado de pedido
+  const orderMatch = msg.match(/(?:#|pedido\s*(?:numero|n[uú]mero)?\s*#?|order_)([a-zA-Z0-9_]+)/i);
+  if (
+    norm.includes("estado") ||
+    norm.includes("rastrear") ||
+    (norm.includes("pedido") && (orderMatch || norm.includes("mi pedido") || norm.includes("consultar")))
+  ) {
+    intent = "get_order_status";
+    const identifier = orderMatch ? orderMatch[1] : "";
+    const order = await getOrderSummary(container, identifier || "");
+    if (order) {
+      orderSnapshot = order;
+      lastOrderId = String(order.id);
+      replyText = `Tu pedido #${order.display_id} está registrado en estado "${order.status}" por un total de ${formatCop(Number(order.total || 0))} COP (entorno de pruebas).`;
+    } else {
+      replyText =
+        "Aún no encuentro un pedido asociado a este código. Si deseas, puedo ayudarte a generar un pedido de prueba con las piezas de tu carrito.";
+    }
+  }
+  // 2. Generar pedido de prueba o finalizar compra
+  else if (
+    norm.includes("generar pedido") ||
+    norm.includes("confirmar pedido") ||
+    norm.includes("finalizar compra") ||
+    norm.includes("hacer pedido") ||
+    norm.includes("checkout") ||
+    norm.includes("pagar")
+  ) {
+    intent = "generate_checkout";
+    if (!activeCartId) {
+      // Si pide pedido directo sin carrito previo, tomar último producto visto o recomendar agregar primero
+      if (lastHandle) {
+        const found = await findProductOrVariant(container, lastHandle);
+        if (found) {
+          const cart = await createAndPopulateCart(container, [
+            { variant_id: found.variant.id, quantity: 1 },
+          ]);
+          activeCartId = String(cart.id);
+        }
+      }
+    }
+    if (activeCartId) {
+      const completeNow =
+        norm.includes("generar pedido") ||
+        norm.includes("confirmar pedido") ||
+        norm.includes("pedido de prueba");
+      const result = await prepareCheckoutForCart(container, {
+        cartId: activeCartId,
+        firstName: params.customerName || "Cliente",
+        lastName: "WhatsApp Demo",
+        phone: params.customerPhone || "+57 300 000 0000",
+        email: "whatsapp.demo@aurajewelry.co",
+        completeOrder: completeNow,
+      });
+      cartSnapshot = result.cart;
+      checkoutUrl = result.checkout_url;
+      orderSnapshot = result.order;
+      if (result.order) {
+        lastOrderId = String(result.order.id);
+        replyText = `Listo, generé tu pedido de prueba #${result.order.display_id} con el proveedor de pago simulado por ${formatCop(Number(result.order.total || 0))} COP. Puedes consultarlo en cualquier momento escribiendo "estado de mi pedido #${result.order.display_id}".`;
+        await createCommercialLead(container, {
+          name: params.customerName || "Cliente WhatsApp Demo",
+          phone: params.customerPhone,
+          interest: `Pedido demo #${result.order.display_id}`,
+          source: "whatsapp_simulator",
+          cart_id: activeCartId,
+        });
+        activeCartId = null;
+      } else {
+        replyText = `Preparé tu enlace de checkout de prueba en Aura Jewelry: ${checkoutUrl}. También puedo confirmar el pedido de prueba directamente desde aquí si me escribes "generar pedido de prueba".`;
+      }
+    } else {
+      replyText =
+        "Tu carrito de demostración está vacío todavía. Dime qué pulsera, collar o pendientes quieres agregar y lo preparamos.";
+    }
+  }
+  // 3. Agregar productos al carrito (soporta agregar 2 productos en un mismo mensaje)
+  else if (
+    norm.includes("agregar") ||
+    norm.includes("anadir") ||
+    norm.includes("añadir") ||
+    norm.includes("sumar") ||
+    norm.includes("quiero comprar") ||
+    norm.includes("llev") ||
+    norm.includes("al carrito")
+  ) {
+    intent = "add_to_cart";
+    // Detectar si menciona dos piezas separadas por "y" o coma
+    const segments = msg.split(/\s+y\s+|,/i).map((s) => s.trim()).filter(Boolean);
+    const matchedItems: { product: RichProduct; variant: RichVariant }[] = [];
+
+    for (const seg of segments) {
+      const segNorm = normalizeText(seg);
+      // Buscar coincidencia explícita en catálogo
+      let best: RichProduct | undefined;
+      let bestScore = 0;
+      for (const p of catalog) {
+        const pTokens = normalizeText(p.title).split(/\s+/).filter((t) => t.length >= 3);
+        let score = 0;
+        for (const t of pTokens) {
+          if (segNorm.includes(t)) score += 2;
+        }
+        if (segNorm.includes(normalizeText(p.category.slice(0, -1)))) score += 1;
+        if (score > bestScore) {
+          bestScore = score;
+          best = p;
+        }
+      }
+      if (best && bestScore >= 2) {
+        const variantPref = ["azul", "negro", "dorado", "plateado", "purpura"].find((c) =>
+          segNorm.includes(c)
+        );
+        const found = await findProductOrVariant(container, best.id, variantPref);
+        if (found) matchedItems.push(found);
+      }
+    }
+
+    // Si pide "agregar dos productos" genéricamente sin nombrarlos
+    if (!matchedItems.length && (norm.includes("dos productos") || norm.includes("2 productos"))) {
+      const firstTwo = catalog.filter((p) => p.total_inventory > 0).slice(0, 2);
+      for (const p of firstTwo) {
+        matchedItems.push({ product: p, variant: p.variants[0] });
+      }
+    }
+
+    // Fallback al último producto conversado si solo dice "agrégalo" / "quiero la azul"
+    if (!matchedItems.length && lastHandle) {
+      const variantPref = ["azul", "negro", "dorado", "plateado", "purpura"].find((c) =>
+        norm.includes(c)
+      );
+      const found = await findProductOrVariant(container, lastHandle, variantPref);
+      if (found) matchedItems.push(found);
+    }
+
+    if (matchedItems.length) {
+      const itemsInput = matchedItems.map((m) => ({
+        variant_id: m.variant.id,
+        quantity: 1,
+      }));
+      cartSnapshot = activeCartId
+        ? await addItemsToCart(container, activeCartId, itemsInput)
+        : await createAndPopulateCart(container, itemsInput);
+      activeCartId = String(cartSnapshot!.id);
+      lastHandle = matchedItems[0].product.handle;
+      productsShown = matchedItems.map((m) => m.product);
+      const upsells = await getCartUpsellRecommendations(container, activeCartId);
+      const upsellHint = upsells[0]
+        ? `\nSugerencia para combinar (upsell): ${upsells[0].product.title} por ${formatCop(upsells[0].product.min_price_cop)} COP (${upsells[0].reason}).`
+        : "";
+      const summaryLines = matchedItems.map(
+        (m) =>
+          `- ${m.product.title} (${m.variant.title}, SKU ${m.variant.sku}): ${formatCop(m.variant.price_cop)}`
+      );
+      replyText = `Agregué ${matchedItems.length === 1 ? "esta pieza" : "estas piezas"} a tu carrito de prueba:\n${summaryLines.join("\n")}\nTotal parcial: ${formatCop(Number(cartSnapshot?.subtotal || 0))} COP.${upsellHint}\n¿Deseas agregar otra joya, aplicar un cupón o generar el pedido de prueba?`;
+    } else {
+      const sample = catalog.slice(0, 3);
+      productsShown = sample;
+      replyText = `Indícame el nombre exacto de la joya que deseas agregar al carrito. Por ejemplo: "${sample[0]?.title}" o "${sample[1]?.title}".`;
+    }
+  }
+  // 3b. Aplicar cupón o promoción en carrito desde WhatsApp
+  else if (
+    norm.includes("cupon") ||
+    norm.includes("codigo") ||
+    norm.includes("promo") ||
+    (norm.includes("aplicar") && activeCartId)
+  ) {
+    intent = "apply_promotion";
+    if (!activeCartId) {
+      replyText =
+        "Primero agrega al menos una joya a tu carrito para poder aplicar un código promocional.";
+    } else {
+      const codeMatch = msg.match(/\b([A-Z0-9]{4,16})\b/);
+      const promos = await listDemoPromotions(container);
+      const candidate =
+        (codeMatch && codeMatch[1]) ||
+        promos.find((p) => p.status === "active")?.code;
+      if (!candidate) {
+        replyText =
+          "No encontré promociones activas en este momento. Puedes crear un cupón desde el Panel Admin.";
+      } else {
+        try {
+          cartSnapshot = await applyOrRemoveCartPromotion(
+            container,
+            activeCartId,
+            candidate,
+            "add"
+          );
+          const discountCop = Number(cartSnapshot?.discount_total || 0);
+          replyText = `Apliqué el código promocional ${candidate.toUpperCase()} a tu carrito. Descuento aplicado: ${formatCop(discountCop)} COP. Nuevo total: ${formatCop(Number(cartSnapshot?.total || 0))} COP.`;
+        } catch (err) {
+          replyText =
+            err instanceof Error
+              ? `No pude aplicar el código ${candidate}: ${err.message}`
+              : `El código ${candidate} no es válido o está inactivo.`;
+        }
+      }
+    }
+  }
+  // 4. Solicitar fotografías
+  else if (
+    norm.includes("foto") ||
+    norm.includes("imagen") ||
+    norm.includes("imagenes") ||
+    norm.includes("verla") ||
+    norm.includes("como luce")
+  ) {
+    intent = "get_photos";
+    // Priorizar producto nombrado explícitamente sobre el último contexto de conversación
+    let explicitTarget: RichProduct | undefined;
+    let bestPhotoScore = 0;
+    for (const p of catalog) {
+      const tokens = normalizeText(p.title)
+        .split(/\s+/)
+        .filter((w) => w.length >= 2 && w !== "de" && w !== "en" && w !== "con");
+      let score = 0;
+      for (const t of tokens) {
+        if (norm.includes(t)) score += t.length >= 4 ? 2 : 1;
+      }
+      if (score > bestPhotoScore) {
+        bestPhotoScore = score;
+        explicitTarget = p;
+      }
+    }
+
+    const target =
+      bestPhotoScore >= 3 && explicitTarget
+        ? explicitTarget
+        : lastHandle
+          ? catalog.find((p) => p.handle === lastHandle)
+          : explicitTarget;
+    const chosen = target || catalog[0];
+    if (chosen) {
+      lastHandle = chosen.handle;
+      productsShown = [chosen];
+      attachments = chosen.images.map((url, idx) => ({
+        title: chosen.title,
+        url,
+        caption: idx === 0 ? "Vista de catálogo" : idx === 1 ? "Vista lifestyle" : "Vista de detalle",
+      }));
+      replyText = `Aquí tienes las fotografías disponibles de ${chosen.title} (${chosen.material}): vista de catálogo, uso real y detalle.`;
+    }
+  }
+  // 5. Seleccionar variante o consultar disponibilidad/precio de un producto específico
+  else if (
+    norm.includes("disponib") ||
+    norm.includes("stock") ||
+    norm.includes("inventario") ||
+    norm.includes("variante") ||
+    norm.includes("color") ||
+    norm.includes("precio") ||
+    norm.includes("cuesta") ||
+    norm.includes("vale")
+  ) {
+    intent = "check_price_and_inventory";
+    // Buscar si menciona un producto o categoría
+    let matched = catalog.filter((p) => {
+      const words = normalizeText(p.title).split(/\s+/).filter((w) => w.length >= 4);
+      return words.some((w) => norm.includes(w));
+    });
+    if (!matched.length && lastHandle) {
+      const prev = catalog.find((p) => p.handle === lastHandle);
+      if (prev) matched = [prev];
+    }
+    if (!matched.length) {
+      matched = catalog.slice(0, 4);
+    }
+    productsShown = matched.slice(0, 4);
+    lastHandle = productsShown[0]?.handle || lastHandle;
+    const lines = productsShown.map((p) => {
+      const vText = p.variants
+        .map(
+          (v) =>
+            `${v.title}: ${formatCop(v.price_cop)}${v.compare_at_price_cop ? ` (antes ${formatCop(v.compare_at_price_cop)})` : ""} | ${v.inventory_qty} disp. (demo)`
+        )
+        .join(" ; ");
+      return `- ${p.title}: ${vText}`;
+    });
+    replyText = `Consulta en tiempo real del inventario y precios de demostración en COP:\n${lines.join("\n")}\nSi quieres apartar alguna variante, dime cuál deseas agregar al carrito.`;
+  }
+  // 6. Recomendación por presupuesto ("menos de 150 mil", "presupuesto 200000")
+  else if (
+    norm.includes("presupuesto") ||
+    norm.includes("menos de") ||
+    norm.includes("hasta") ||
+    norm.includes("econom") ||
+    norm.includes("barat")
+  ) {
+    intent = "recommend_by_budget";
+    const numMatch = msg.replace(/\./g, "").match(/(\d{2,3})\s*(mil|k)?/i);
+    let maxCop = 180000;
+    if (numMatch) {
+      const rawNum = Number(numMatch[1]);
+      maxCop = rawNum < 1000 ? rawNum * 1000 : rawNum;
+    }
+    const matches = await getRichCatalog(container, {
+      maxPriceCop: maxCop,
+      onlyInStock: true,
+    });
+    productsShown = matches.slice(0, 4);
+    if (productsShown.length) {
+      lastHandle = productsShown[0].handle;
+      const lines = productsShown.map(
+        (p) => `- ${p.title} (${p.category}): ${formatCop(p.min_price_cop)}`
+      );
+      replyText = `Dentro de tu presupuesto de hasta ${formatCop(maxCop)} COP te recomiendo estas opciones disponibles:\n${lines.join("\n")}`;
+    } else {
+      replyText = `No encontré piezas por debajo de ${formatCop(maxCop)} COP. Nuestras piezas inician en ${formatCop(Math.min(...catalog.map((c) => c.min_price_cop)))} COP.`;
+    }
+  }
+  // 7. Búsqueda por categoría o palabra clave ("pulsera", "collar", "pendientes", "aretes", "comprar collar")
+  else {
+    let categoryFilter: string | undefined;
+    if (norm.includes("pulsera") || norm.includes("brazalete")) categoryFilter = "pulseras";
+    else if (norm.includes("collar") || norm.includes("gargantilla") || norm.includes("choker"))
+      categoryFilter = "collares";
+    else if (norm.includes("pendiente") || norm.includes("arete")) categoryFilter = "pendientes";
+
+    const filtered = await getRichCatalog(container, {
+      category: categoryFilter,
+    });
+    const specificMatches = filtered.filter((p) => {
+      const tokens = normalizeText(p.title).split(/\s+/).filter((t) => t.length >= 4);
+      return tokens.some((t) => norm.includes(t));
+    });
+
+    productsShown = (specificMatches.length ? specificMatches : filtered).slice(0, 4);
+    if (productsShown.length) {
+      lastHandle = productsShown[0].handle;
+      attachments = productsShown.slice(0, 2).map((p) => ({
+        title: p.title,
+        url: p.thumbnail,
+        caption: `${formatCop(p.min_price_cop)} COP`,
+      }));
+      const lines = productsShown.map((p) => {
+        const varNames = p.variants.map((v) => v.title).join(", ");
+        return `- ${p.title} (${varNames}): ${formatCop(p.min_price_cop)} COP | ${p.total_inventory} uds. (demo)`;
+      });
+      replyText = `Estas son las opciones que tengo en Aura Jewelry:\n${lines.join("\n")}\nPuedes pedir fotos de cualquiera, elegir variante o escribir "agregar [nombre]" para llevarlo al carrito.`;
+    } else {
+      replyText =
+        "Hola, soy el asesor comercial de demostración de Aura Jewelry. Puedo mostrarte pulseras, collares o pendientes en COP, enviar fotos, verificar inventario y crear un pedido de prueba. ¿Qué pieza buscas hoy?";
+    }
+  }
+
+  await saveConversationTurn(container, {
+    sessionId: params.sessionId,
+    role: "assistant",
+    message: replyText,
+    intent,
+    cartId: activeCartId,
+    orderId: lastOrderId,
+    payload: {
+      products_count: productsShown.length,
+      checkout_url: checkoutUrl,
+    },
+  });
+
+  return {
+    reply: replyText,
+    intent,
+    cart_id: activeCartId,
+    last_product_handle: lastHandle,
+    products: productsShown,
+    attachments,
+    cart: cartSnapshot,
+    order: orderSnapshot,
+    checkout_url: checkoutUrl,
+  };
+}
+
+
+export type DemoPromotion = {
+  id: string;
+  code: string;
+  status: string;
+  discount_type: "percentage" | "fixed";
+  value: number;
+  title: string;
+  description: string;
+  is_featured_in_cart: boolean;
+  created_at: string;
+};
+
+export async function listDemoPromotions(
+  container: MedusaContainer
+): Promise<DemoPromotion[]> {
+  await ensureDemoTables(container);
+  const promoService = container.resolve(Modules.PROMOTION) as {
+    listPromotions: (
+      filters?: Record<string, unknown>,
+      config?: { relations?: string[] }
+    ) => Promise<
+      {
+        id: string;
+        code?: string | null;
+        status?: string;
+        created_at?: string | Date;
+        application_method?: {
+          type?: "percentage" | "fixed";
+          value?: number;
+        } | null;
+      }[]
+    >;
+  };
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{
+      rows: {
+        promotion_id: string;
+        title: string;
+        description: string;
+        is_featured_in_cart: boolean;
+      }[];
+    }>;
+  };
+
+  const [medusaPromos, metaRes] = await Promise.all([
+    promoService.listPromotions({}, { relations: ["application_method"] }),
+    pg.raw(`SELECT * FROM aura_promotion_meta`),
+  ]);
+
+  const metaById = new Map(metaRes.rows.map((r) => [r.promotion_id, r]));
+
+  return medusaPromos
+    .filter((p) => Boolean(p.code))
+    .map((p) => {
+      const meta = metaById.get(p.id);
+      const dtype = p.application_method?.type === "fixed" ? "fixed" : "percentage";
+      const val = Number(p.application_method?.value || 0);
+      return {
+        id: p.id,
+        code: String(p.code || "").toUpperCase(),
+        status: String(p.status || "active"),
+        discount_type: dtype,
+        value: val,
+        title:
+          meta?.title ||
+          (dtype === "percentage"
+            ? `${val}% de descuento en tu carrito`
+            : `${formatCop(val)} COP de descuento`),
+        description: meta?.description || "Promoción creada en el panel administrativo.",
+        is_featured_in_cart: Boolean(meta?.is_featured_in_cart),
+        created_at: p.created_at ? new Date(p.created_at).toISOString() : new Date().toISOString(),
+      };
+    });
+}
+
+export async function createDemoPromotion(
+  container: MedusaContainer,
+  input: {
+    code: string;
+    discount_type: "percentage" | "fixed";
+    value: number;
+    title?: string;
+    description?: string;
+    is_featured_in_cart?: boolean;
+    status?: "active" | "inactive" | "draft";
+  }
+) {
+  await ensureDemoTables(container);
+  const cleanCode = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  if (!cleanCode) {
+    throw new Error("El código promocional debe contener letras o números.");
+  }
+  const numericVal = Number(input.value);
+  if (!Number.isFinite(numericVal) || numericVal <= 0) {
+    throw new Error("El valor del descuento debe ser mayor a 0.");
+  }
+  if (input.discount_type === "percentage" && numericVal > 90) {
+    throw new Error("El porcentaje máximo permitido para demo es 90%.");
+  }
+
+  const { result } = await createPromotionsWorkflow(container).run({
+    input: {
+      promotionsData: [
+        {
+          code: cleanCode,
+          type: "standard",
+          status: input.status || "active",
+          application_method: {
+            type: input.discount_type,
+            target_type: "items",
+            allocation: "across",
+            value: numericVal,
+            currency_code: "cop",
+          },
+        },
+      ],
+    },
+  });
+
+  const created = result[0];
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+
+  const defaultTitle =
+    input.title?.trim() ||
+    (input.discount_type === "percentage"
+      ? `${numericVal}% de descuento con ${cleanCode}`
+      : `${formatCop(numericVal)} COP menos con ${cleanCode}`);
+
+  await pg.raw(
+    `INSERT INTO aura_promotion_meta (promotion_id, code, title, description, is_featured_in_cart)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (promotion_id) DO UPDATE SET
+       title = EXCLUDED.title,
+       description = EXCLUDED.description,
+       is_featured_in_cart = EXCLUDED.is_featured_in_cart`,
+    [
+      created.id,
+      cleanCode,
+      defaultTitle,
+      input.description?.trim() || "Cupón promocional activo para carrito web y WhatsApp.",
+      Boolean(input.is_featured_in_cart ?? true),
+    ]
+  );
+
+  const list = await listDemoPromotions(container);
+  return list.find((p) => p.id === created.id) || list[0];
+}
+
+export async function toggleDemoPromotionStatus(
+  container: MedusaContainer,
+  id: string,
+  status: "active" | "inactive"
+) {
+  await updatePromotionsWorkflow(container).run({
+    input: {
+      promotionsData: [{ id, status }],
+    },
+  });
+  const list = await listDemoPromotions(container);
+  return list.find((p) => p.id === id) || null;
+}
+
+export async function deleteDemoPromotion(
+  container: MedusaContainer,
+  id: string
+) {
+  await ensureDemoTables(container);
+  await deletePromotionsWorkflow(container).run({
+    input: { ids: [id] },
+  });
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+  await pg.raw(`DELETE FROM aura_promotion_meta WHERE promotion_id = ?`, [id]);
+}
+
+export async function applyOrRemoveCartPromotion(
+  container: MedusaContainer,
+  cartId: string,
+  code: string,
+  action: "add" | "remove" = "add"
+) {
+  const cleanCode = code.trim().toUpperCase();
+  if (!cleanCode) {
+    throw new Error("Debes ingresar un código de promoción.");
+  }
+
+  if (action === "add") {
+    const promos = await listDemoPromotions(container);
+    const matched = promos.find((p) => p.code === cleanCode);
+    if (!matched) {
+      throw new Error(`El cupón "${cleanCode}" no existe.`);
+    }
+    if (matched.status !== "active") {
+      throw new Error(`El cupón "${cleanCode}" no está activo.`);
+    }
+  }
+
+  await updateCartPromotionsWorkflow(container).run({
+    input: {
+      cart_id: cartId,
+      promo_codes: [cleanCode],
+      action:
+        action === "remove" ? PromotionActions.REMOVE : PromotionActions.ADD,
+      force_refresh_payment_collection: true,
+    },
+  });
+
+  return getCartDetails(container, cartId);
+}
+
+export async function getCartUpsellRecommendations(
+  container: MedusaContainer,
+  cartId?: string
+): Promise<{ product: RichProduct; reason: string }[]> {
+  const catalog = await getRichCatalog(container, { onlyInStock: true });
+  let inCartHandles = new Set<string>();
+  let inCartCategories = new Set<string>();
+  let preferredMaterials: string[] = [];
+
+  if (cartId) {
+    const cart = await getCartDetails(container, cartId);
+    const items =
+      (cart?.items as { product_handle?: string; title?: string }[]) || [];
+    for (const item of items) {
+      const matched = catalog.find(
+        (p) =>
+          p.handle === item.product_handle ||
+          normalizeText(p.title) === normalizeText(item.title || "")
+      );
+      if (matched) {
+        inCartHandles.add(matched.handle);
+        inCartCategories.add(matched.category_handle);
+        if (normalizeText(matched.material).includes("oro")) preferredMaterials.push("oro");
+        if (normalizeText(matched.material).includes("plata")) preferredMaterials.push("plata");
+        if (normalizeText(matched.material).includes("turquesa")) preferredMaterials.push("turquesa");
+      }
+    }
+  }
+
+  const candidates = catalog.filter((p) => !inCartHandles.has(p.handle));
+  const scored = candidates.map((p) => {
+    let score = 0;
+    let reason = "Complemento sugerido en el catálogo Aura Jewelry";
+
+    // Priorizar categoría complementaria a la que ya lleva el cliente
+    if (inCartCategories.has("collares") && p.category_handle !== "collares") {
+      score += 4;
+      reason =
+        p.category_handle === "pendientes"
+          ? "Completa tu conjunto de collar con pendientes a juego"
+          : "Combina tu collar con una pulsera de la colección";
+    } else if (inCartCategories.has("pulseras") && p.category_handle !== "pulseras") {
+      score += 4;
+      reason =
+        p.category_handle === "collares"
+          ? "Acompaña tu pulsera con un collar en tono afín"
+          : "Añade pendientes ligeros para armar un set";
+    } else if (inCartCategories.has("pendientes") && p.category_handle !== "pendientes") {
+      score += 4;
+      reason = "Complemento ideal para tus pendientes";
+    }
+
+    const matNorm = normalizeText(`${p.material} ${p.color}`);
+    for (const tone of preferredMaterials) {
+      if (matNorm.includes(tone)) {
+        score += 3;
+        reason = `Comparte acabado en ${tone} con las piezas de tu carrito`;
+        break;
+      }
+    }
+
+    if (p.max_discount_pct > 0) {
+      score += 1;
+    }
+
+    return { product: p, reason, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.product.min_price_cop - b.product.min_price_cop);
+  return scored.slice(0, 3).map(({ product, reason }) => ({ product, reason }));
+}
+
+export async function recordAbandonedCartHeartbeat(
+  container: MedusaContainer,
+  input: {
+    cartId: string;
+    customerName?: string;
+    customerPhone?: string;
+    customerEmail?: string;
+  }
+) {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+
+  await pg.raw(
+    `INSERT INTO aura_abandoned_carts (cart_id, customer_name, customer_phone, customer_email, status, last_activity_at)
+     VALUES (?, ?, ?, ?, 'abandoned', NOW())
+     ON CONFLICT (cart_id) DO UPDATE SET
+       customer_name = COALESCE(NULLIF(EXCLUDED.customer_name, ''), aura_abandoned_carts.customer_name),
+       customer_phone = COALESCE(NULLIF(EXCLUDED.customer_phone, ''), aura_abandoned_carts.customer_phone),
+       customer_email = COALESCE(NULLIF(EXCLUDED.customer_email, ''), aura_abandoned_carts.customer_email),
+       last_activity_at = NOW()`,
+    [
+      input.cartId,
+      input.customerName || "",
+      input.customerPhone || "",
+      input.customerEmail || "",
+    ]
+  );
+}
+
+export async function markCartRecovered(
+  container: MedusaContainer,
+  cartId: string
+) {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+  await pg.raw(
+    `UPDATE aura_abandoned_carts
+     SET status = 'recovered', recovered_at = NOW(), last_activity_at = NOW()
+     WHERE cart_id = ?`,
+    [cartId]
+  );
+}
+
+export async function listAbandonedCarts(container: MedusaContainer) {
+  await ensureDemoTables(container);
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{
+      rows: {
+        cart_id: string;
+        customer_name: string | null;
+        customer_phone: string | null;
+        customer_email: string | null;
+        status: string;
+        recovery_promo_code: string | null;
+        recovery_message: string | null;
+        last_activity_at: string;
+        recovered_at: string | null;
+      }[];
+    }>;
+  };
+
+  const [{ data: rawCarts }, trackingRes] = await Promise.all([
+    query.graph({
+      entity: "cart",
+      fields: [
+        "id",
+        "email",
+        "subtotal",
+        "discount_total",
+        "total",
+        "completed_at",
+        "created_at",
+        "updated_at",
+        "items.*",
+        "shipping_address.*",
+      ],
+    }),
+    pg.raw(`SELECT * FROM aura_abandoned_carts`),
+  ]);
+
+  const trackMap = new Map(trackingRes.rows.map((r) => [r.cart_id, r]));
+  const storefrontUrl = process.env.STOREFRONT_URL || "http://localhost:8000";
+
+  return (rawCarts as Record<string, unknown>[])
+    .filter((c) => {
+      const items = (c.items as unknown[]) || [];
+      return !c.completed_at && items.length > 0;
+    })
+    .map((c) => {
+      const id = String(c.id);
+      const track = trackMap.get(id);
+      const addr = (c.shipping_address as { first_name?: string; last_name?: string; phone?: string } | null) || null;
+      const items = (c.items as { id: string; title: string; variant_title?: string; quantity: number; unit_price: number }[]) || [];
+      const promo = track?.recovery_promo_code || "";
+      const recoveryUrl = `${storefrontUrl}/carrito?recover_cart_id=${id}${promo ? `&promo=${encodeURIComponent(promo)}` : ""}`;
+
+      return {
+        cart_id: id,
+        customer_name:
+          track?.customer_name ||
+          (addr ? `${addr.first_name || ""} ${addr.last_name || ""}`.trim() : "") ||
+          "Visitante web / WhatsApp",
+        customer_phone: track?.customer_phone || addr?.phone || "",
+        customer_email: track?.customer_email || (c.email as string) || "",
+        status: track?.status || "abandoned",
+        recovery_promo_code: promo || null,
+        recovery_message: track?.recovery_message || null,
+        recovery_url: recoveryUrl,
+        items_count: items.reduce((s, i) => s + Number(i.quantity || 0), 0),
+        items: items.map((i) => ({
+          title: i.title,
+          variant_title: i.variant_title || "Única",
+          quantity: i.quantity,
+          unit_price: i.unit_price,
+        })),
+        subtotal: Number(c.subtotal || 0),
+        discount_total: Number(c.discount_total || 0),
+        total: Number(c.total || 0),
+        updated_at: String(track?.last_activity_at || c.updated_at || c.created_at),
+      };
+    })
+    .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+}
+
+export async function recoverAbandonedCart(
+  container: MedusaContainer,
+  input: {
+    cartId: string;
+    promoCode?: string;
+    customerPhone?: string;
+    customerName?: string;
+  }
+) {
+  await ensureDemoTables(container);
+  const cart = await getCartDetails(container, input.cartId);
+  if (!cart) {
+    throw new Error(`Carrito no encontrado: ${input.cartId}`);
+  }
+  const items =
+    (cart.items as { title: string; variant_title?: string; quantity: number }[]) || [];
+  if (!items.length) {
+    throw new Error("El carrito está vacío y no requiere recuperación.");
+  }
+
+  const storefrontUrl = process.env.STOREFRONT_URL || "http://localhost:8000";
+  const cleanPromo = input.promoCode?.trim().toUpperCase() || "";
+  const recoveryUrl = `${storefrontUrl}/carrito?recover_cart_id=${input.cartId}${cleanPromo ? `&promo=${encodeURIComponent(cleanPromo)}` : ""}`;
+  const itemSummary = items
+    .map((i) => `${i.title} (${i.variant_title || "Única"} x${i.quantity})`)
+    .join(", ");
+  const greeting = input.customerName?.trim()
+    ? `Hola ${input.customerName.trim()},`
+    : "Hola,";
+
+  const message =
+    `${greeting} guardamos tu selección en Aura Jewelry (${itemSummary}) por ${formatCop(Number(cart.subtotal || 0))} COP.` +
+    (cleanPromo
+      ? ` Usa o abre este enlace para aplicar el cupón ${cleanPromo} automáticamente:`
+      : ` Retoma tu carrito aquí:`) +
+    ` ${recoveryUrl}`;
+
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+  await pg.raw(
+    `INSERT INTO aura_abandoned_carts (cart_id, customer_name, customer_phone, status, recovery_promo_code, recovery_message, last_activity_at)
+     VALUES (?, ?, ?, 'contacted', ?, ?, NOW())
+     ON CONFLICT (cart_id) DO UPDATE SET
+       customer_name = COALESCE(NULLIF(EXCLUDED.customer_name, ''), aura_abandoned_carts.customer_name),
+       customer_phone = COALESCE(NULLIF(EXCLUDED.customer_phone, ''), aura_abandoned_carts.customer_phone),
+       status = 'contacted',
+       recovery_promo_code = EXCLUDED.recovery_promo_code,
+       recovery_message = EXCLUDED.recovery_message,
+       last_activity_at = NOW()`,
+    [
+      input.cartId,
+      input.customerName || "",
+      input.customerPhone || "",
+      cleanPromo || null,
+      message,
+    ]
+  );
+
+  await saveConversationTurn(container, {
+    sessionId: `wa_recover_${input.cartId}`,
+    role: "assistant",
+    message,
+    intent: "abandoned_cart_recovery",
+    cartId: input.cartId,
+    payload: { promo_code: cleanPromo || null, recovery_url: recoveryUrl },
+  });
+
+  return {
+    cart_id: input.cartId,
+    status: "contacted",
+    promo_code: cleanPromo || null,
+    recovery_url: recoveryUrl,
+    whatsapp_message: message,
+  };
+}
