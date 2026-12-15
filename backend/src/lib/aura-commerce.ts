@@ -214,6 +214,25 @@ export async function ensureDemoTables(container: MedusaContainer): Promise<void
     );
   `);
 
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_brand_settings (
+      id TEXT PRIMARY KEY,
+      brand_name TEXT NOT NULL DEFAULT 'Aura Jewelry',
+      tagline TEXT NOT NULL DEFAULT 'Catálogo de demostración Aura Jewelry: precios en pesos colombianos (COP) e inventarios simulados.',
+      logo_data_url TEXT,
+      color_ivory TEXT NOT NULL DEFAULT '#FAF8F5',
+      color_sand TEXT NOT NULL DEFAULT '#EFE9DF',
+      color_sand_border TEXT NOT NULL DEFAULT '#E0D7C8',
+      color_ink TEXT NOT NULL DEFAULT '#141414',
+      color_ink_muted TEXT NOT NULL DEFAULT '#4A4640',
+      color_gold TEXT NOT NULL DEFAULT '#8B6720',
+      color_gold_light TEXT NOT NULL DEFAULT '#C9A24D',
+      color_gold_dark TEXT NOT NULL DEFAULT '#7A5818',
+      preset_name TEXT DEFAULT 'Aura Clásico',
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
   tablesReady = true;
 }
 
@@ -2959,6 +2978,214 @@ export async function getLiveAgentFeaturesSummary(container: MedusaContainer) {
     })),
     lety_system_prompt: letySystemPrompt,
   };
+}
+
+export type BrandSettings = {
+  brand_name: string;
+  tagline: string;
+  logo_data_url: string;
+  color_ivory: string;
+  color_sand: string;
+  color_sand_border: string;
+  color_ink: string;
+  color_ink_muted: string;
+  color_gold: string;
+  color_gold_light: string;
+  color_gold_dark: string;
+  preset_name: string;
+  updated_at?: string;
+};
+
+export const DEFAULT_BRAND_SETTINGS: BrandSettings = {
+  brand_name: "Aura Jewelry",
+  tagline:
+    "Catálogo de demostración Aura Jewelry: precios en pesos colombianos (COP) e inventarios simulados.",
+  logo_data_url: "/favicon.svg",
+  color_ivory: "#FAF8F5",
+  color_sand: "#EFE9DF",
+  color_sand_border: "#E0D7C8",
+  color_ink: "#141414",
+  color_ink_muted: "#4A4640",
+  color_gold: "#8B6720",
+  color_gold_light: "#C9A24D",
+  color_gold_dark: "#7A5818",
+  preset_name: "Aura Clásico",
+};
+
+function sanitizeHexColor(val: unknown, fallback: string): string {
+  if (typeof val !== "string") return fallback;
+  const clean = val.trim().toUpperCase();
+  return /^#[0-9A-F]{6}$/.test(clean) ? clean : fallback;
+}
+
+export async function getBrandSettings(
+  container: MedusaContainer
+): Promise<BrandSettings> {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{ rows: Record<string, unknown>[] }>;
+  };
+  const res = await pg.raw(
+    `SELECT * FROM aura_brand_settings WHERE id = 'default' LIMIT 1`
+  );
+  const row = res.rows[0];
+  if (!row) return { ...DEFAULT_BRAND_SETTINGS };
+  return {
+    brand_name:
+      String(row.brand_name || "").trim() || DEFAULT_BRAND_SETTINGS.brand_name,
+    tagline: String(row.tagline || "").trim() || DEFAULT_BRAND_SETTINGS.tagline,
+    logo_data_url:
+      String(row.logo_data_url || "").trim() ||
+      DEFAULT_BRAND_SETTINGS.logo_data_url,
+    color_ivory: sanitizeHexColor(
+      row.color_ivory,
+      DEFAULT_BRAND_SETTINGS.color_ivory
+    ),
+    color_sand: sanitizeHexColor(
+      row.color_sand,
+      DEFAULT_BRAND_SETTINGS.color_sand
+    ),
+    color_sand_border: sanitizeHexColor(
+      row.color_sand_border,
+      DEFAULT_BRAND_SETTINGS.color_sand_border
+    ),
+    color_ink: sanitizeHexColor(row.color_ink, DEFAULT_BRAND_SETTINGS.color_ink),
+    color_ink_muted: sanitizeHexColor(
+      row.color_ink_muted,
+      DEFAULT_BRAND_SETTINGS.color_ink_muted
+    ),
+    color_gold: sanitizeHexColor(
+      row.color_gold,
+      DEFAULT_BRAND_SETTINGS.color_gold
+    ),
+    color_gold_light: sanitizeHexColor(
+      row.color_gold_light,
+      DEFAULT_BRAND_SETTINGS.color_gold_light
+    ),
+    color_gold_dark: sanitizeHexColor(
+      row.color_gold_dark,
+      DEFAULT_BRAND_SETTINGS.color_gold_dark
+    ),
+    preset_name:
+      String(row.preset_name || "").trim() ||
+      DEFAULT_BRAND_SETTINGS.preset_name,
+    updated_at: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+export async function saveBrandSettings(
+  container: MedusaContainer,
+  input: Partial<BrandSettings> & { reset_defaults?: boolean }
+): Promise<BrandSettings> {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+
+  if (input.reset_defaults) {
+    await pg.raw(`DELETE FROM aura_brand_settings WHERE id = 'default'`);
+    return { ...DEFAULT_BRAND_SETTINGS };
+  }
+
+  const current = await getBrandSettings(container);
+  let nextLogo = current.logo_data_url;
+  if (input.logo_data_url !== undefined) {
+    const candidate = String(input.logo_data_url).trim();
+    if (!candidate) {
+      nextLogo = DEFAULT_BRAND_SETTINGS.logo_data_url;
+    } else if (
+      candidate.startsWith("data:image/") ||
+      candidate.startsWith("https://") ||
+      candidate.startsWith("http://") ||
+      candidate.startsWith("/")
+    ) {
+      if (candidate.length > 750000) {
+        throw new Error(
+          "El logotipo supera el tamaño máximo permitido (aprox. 500 KB). Usa una imagen más liviana o SVG."
+        );
+      }
+      nextLogo = candidate;
+    }
+  }
+
+  const next: BrandSettings = {
+    brand_name:
+      input.brand_name !== undefined
+        ? String(input.brand_name).trim().slice(0, 80) ||
+          DEFAULT_BRAND_SETTINGS.brand_name
+        : current.brand_name,
+    tagline:
+      input.tagline !== undefined
+        ? String(input.tagline).trim().slice(0, 220) ||
+          DEFAULT_BRAND_SETTINGS.tagline
+        : current.tagline,
+    logo_data_url: nextLogo,
+    color_ivory: sanitizeHexColor(input.color_ivory, current.color_ivory),
+    color_sand: sanitizeHexColor(input.color_sand, current.color_sand),
+    color_sand_border: sanitizeHexColor(
+      input.color_sand_border,
+      current.color_sand_border
+    ),
+    color_ink: sanitizeHexColor(input.color_ink, current.color_ink),
+    color_ink_muted: sanitizeHexColor(
+      input.color_ink_muted,
+      current.color_ink_muted
+    ),
+    color_gold: sanitizeHexColor(input.color_gold, current.color_gold),
+    color_gold_light: sanitizeHexColor(
+      input.color_gold_light,
+      current.color_gold_light
+    ),
+    color_gold_dark: sanitizeHexColor(
+      input.color_gold_dark,
+      current.color_gold_dark
+    ),
+    preset_name:
+      input.preset_name !== undefined
+        ? String(input.preset_name).trim().slice(0, 60) || "Personalizado"
+        : current.preset_name,
+  };
+
+  await pg.raw(
+    `INSERT INTO aura_brand_settings (
+       id, brand_name, tagline, logo_data_url,
+       color_ivory, color_sand, color_sand_border,
+       color_ink, color_ink_muted,
+       color_gold, color_gold_light, color_gold_dark,
+       preset_name, updated_at
+     )
+     VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       brand_name = EXCLUDED.brand_name,
+       tagline = EXCLUDED.tagline,
+       logo_data_url = EXCLUDED.logo_data_url,
+       color_ivory = EXCLUDED.color_ivory,
+       color_sand = EXCLUDED.color_sand,
+       color_sand_border = EXCLUDED.color_sand_border,
+       color_ink = EXCLUDED.color_ink,
+       color_ink_muted = EXCLUDED.color_ink_muted,
+       color_gold = EXCLUDED.color_gold,
+       color_gold_light = EXCLUDED.color_gold_light,
+       color_gold_dark = EXCLUDED.color_gold_dark,
+       preset_name = EXCLUDED.preset_name,
+       updated_at = NOW()`,
+    [
+      next.brand_name,
+      next.tagline,
+      next.logo_data_url,
+      next.color_ivory,
+      next.color_sand,
+      next.color_sand_border,
+      next.color_ink,
+      next.color_ink_muted,
+      next.color_gold,
+      next.color_gold_light,
+      next.color_gold_dark,
+      next.preset_name,
+    ]
+  );
+
+  return getBrandSettings(container);
 }
 
 export async function recordBoldWebhookEvent(

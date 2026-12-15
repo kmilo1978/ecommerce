@@ -459,3 +459,105 @@ export function buildProductSeoSuggestion(product: RichProduct): {
   return { description, seoTitle, seoDescription };
 }
 
+export type BrandSettings = {
+  brand_name: string;
+  tagline: string;
+  logo_data_url: string;
+  color_ivory: string;
+  color_sand: string;
+  color_sand_border: string;
+  color_ink: string;
+  color_ink_muted: string;
+  color_gold: string;
+  color_gold_light: string;
+  color_gold_dark: string;
+  preset_name: string;
+};
+
+export const DEFAULT_BRAND_SETTINGS: BrandSettings = {
+  brand_name: "Aura Jewelry",
+  tagline:
+    "Catálogo de demostración Aura Jewelry: precios en pesos colombianos (COP) e inventarios simulados.",
+  logo_data_url: "/favicon.svg",
+  color_ivory: "#FAF8F5",
+  color_sand: "#EFE9DF",
+  color_sand_border: "#E0D7C8",
+  color_ink: "#141414",
+  color_ink_muted: "#4A4640",
+  color_gold: "#8B6720",
+  color_gold_light: "#C9A24D",
+  color_gold_dark: "#7A5818",
+  preset_name: "Aura Clásico",
+};
+
+export const BRAND_COLOR_PRESETS: BrandSettings[] = [
+  DEFAULT_BRAND_SETTINGS,
+  {
+    brand_name: "Aura Jewelry",
+    tagline: DEFAULT_BRAND_SETTINGS.tagline,
+    logo_data_url: "/favicon.svg",
+    color_ivory: "#FDF8F9",
+    color_sand: "#F6EAEE",
+    color_sand_border: "#E5CFD7",
+    color_ink: "#26121A",
+    color_ink_muted: "#5E3F4B",
+    color_gold: "#9E4663",
+    color_gold_light: "#D78BA4",
+    color_gold_dark: "#7D314B",
+    preset_name: "Rosa Cuarzo",
+  },
+  {
+    brand_name: "Aura Jewelry",
+    tagline: DEFAULT_BRAND_SETTINGS.tagline,
+    logo_data_url: "/favicon.svg",
+    color_ivory: "#F6FAF8",
+    color_sand: "#E7F1EC",
+    color_sand_border: "#CCE0D6",
+    color_ink: "#0F261E",
+    color_ink_muted: "#3D584E",
+    color_gold: "#8B6A1E",
+    color_gold_light: "#C9A654",
+    color_gold_dark: "#6F5312",
+    preset_name: "Esmeralda Imperial",
+  },
+  {
+    brand_name: "Aura Jewelry",
+    tagline: DEFAULT_BRAND_SETTINGS.tagline,
+    logo_data_url: "/favicon.svg",
+    color_ivory: "#F4F6FA",
+    color_sand: "#E6ECF5",
+    color_sand_border: "#CCD6E6",
+    color_ink: "#101B2D",
+    color_ink_muted: "#425068",
+    color_gold: "#946416",
+    color_gold_light: "#D19F4C",
+    color_gold_dark: "#774F0E",
+    preset_name: "Nocturno Zafiro",
+  },
+];
+
+export function hexToRgbChannels(hex: string, fallback = "20 20 20"): string {
+  const clean = (hex || "").trim().replace("#", "");
+  if (!/^[0-9A-Fa-f]{6}$/.test(clean)) return fallback;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `${r} ${g} ${b}`;
+}
+
+export async function fetchStoreBrandSettings(): Promise<BrandSettings> {
+  try {
+    const res = await fetch(`${MEDUSA_BACKEND_URL}/store/brand-settings`, {
+      headers: {
+        "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+      },
+      cache: "no-store",
+    });
+    if (!res.ok) return DEFAULT_BRAND_SETTINGS;
+    const json = await res.json();
+    return json.brand || DEFAULT_BRAND_SETTINGS;
+  } catch {
+    return DEFAULT_BRAND_SETTINGS;
+  }
+}
+

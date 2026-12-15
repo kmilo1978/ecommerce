@@ -3,14 +3,22 @@
 @tailwind utilities;
 
 :root {
-  --bg-ivory: #FAF8F5;
+  --rgb-ivory: 250 248 245;
+  --rgb-sand: 239 233 223;
+  --rgb-sand-border: 224 215 200;
+  --rgb-ink: 20 20 20;
+  --rgb-ink-muted: 74 70 64;
+  --rgb-gold: 139 103 32;
+  --rgb-gold-light: 201 162 77;
+  --rgb-gold-dark: 122 88 24;
+  --bg-ivory: rgb(var(--rgb-ivory));
   --bg-surface: #FFFFFF;
-  --bg-sand: #EFE9DF;
-  --border-sand: #E0D7C8;
-  --text-ink: #141414;
-  --text-muted: #4A4640;
-  --accent-gold: #8B6720;
-  --accent-gold-light: #C9A24D;
+  --bg-sand: rgb(var(--rgb-sand));
+  --border-sand: rgb(var(--rgb-sand-border));
+  --text-ink: rgb(var(--rgb-ink));
+  --text-muted: rgb(var(--rgb-ink-muted));
+  --accent-gold: rgb(var(--rgb-gold));
+  --accent-gold-light: rgb(var(--rgb-gold-light));
 }
 
 html {
@@ -29,7 +37,7 @@ body {
 
 /* Indicador de foco visible de alto contraste en toda la interfaz */
 :focus-visible {
-  outline: 2px solid #8B6720;
+  outline: 2px solid rgb(var(--rgb-gold));
   outline-offset: 2px;
 }
 

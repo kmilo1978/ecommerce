@@ -9,14 +9,14 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        ivory: "#FAF8F5",
-        sand: "#EFE9DF",
-        sandBorder: "#E0D7C8",
-        ink: "#141414",
-        inkMuted: "#4A4640",
-        gold: "#8B6720",
-        goldLight: "#C9A24D",
-        goldDark: "#7A5818",
+        ivory: "rgb(var(--rgb-ivory) / <alpha-value>)",
+        sand: "rgb(var(--rgb-sand) / <alpha-value>)",
+        sandBorder: "rgb(var(--rgb-sand-border) / <alpha-value>)",
+        ink: "rgb(var(--rgb-ink) / <alpha-value>)",
+        inkMuted: "rgb(var(--rgb-ink-muted) / <alpha-value>)",
+        gold: "rgb(var(--rgb-gold) / <alpha-value>)",
+        goldLight: "rgb(var(--rgb-gold-light) / <alpha-value>)",
+        goldDark: "rgb(var(--rgb-gold-dark) / <alpha-value>)",
       },
       fontFamily: {
         serif: ["var(--font-cormorant)", "Georgia", "serif"],

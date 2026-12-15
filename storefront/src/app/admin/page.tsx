@@ -4,8 +4,11 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   BoldPaymentSettingsMasked,
+  BRAND_COLOR_PRESETS,
+  BrandSettings,
   buildProductSeoSuggestion,
   createOrAddCart,
+  DEFAULT_BRAND_SETTINGS,
   DemoPromotion,
   formatCop,
   MEDUSA_BACKEND_URL,
@@ -15,6 +18,7 @@ import {
   sendAbandonedHeartbeat,
   UpsellRule,
 } from "@/lib/medusa";
+import { useBrandTheme } from "@/components/BrandThemeProvider";
 
 type AbandonedCartItem = {
   cart_id: string;
@@ -85,11 +89,13 @@ type AdminTab =
   | "upsell"
   | "abandoned"
   | "payments"
+  | "brand"
   | "orders"
   | "chats"
   | "sync";
 
 export default function AdminDashboardPage() {
+  const { applyBrandState } = useBrandTheme();
   const [tab, setTab] = useState<AdminTab>("catalog");
   const [data, setData] = useState<OverviewData | null>(null);
   const [promotions, setPromotions] = useState<DemoPromotion[]>([]);
@@ -175,22 +181,36 @@ export default function AdminDashboardPage() {
   const [seoDescDraft, setSeoDescDraft] = useState("");
   const [savingDesc, setSavingDesc] = useState(false);
 
+  // Estado módulo Marca, Logo y Colores
+  const [brandDraft, setBrandDraft] = useState<BrandSettings>(
+    DEFAULT_BRAND_SETTINGS
+  );
+  const [savingBrand, setSavingBrand] = useState(false);
+
   const loadOverview = useCallback(async (targetUpsellCat?: string) => {
     setLoading(true);
     setError(null);
     try {
-      const [ovRes, prRes, abRes, upRes, payRes] = await Promise.all([
+      const [ovRes, prRes, abRes, upRes, payRes, brandRes] = await Promise.all([
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/overview`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/promotions`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/abandoned-carts`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/upsell-rules`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/payment-settings`, { cache: "no-store" }),
+        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/brand-settings`, { cache: "no-store" }),
       ]);
       if (!ovRes.ok) {
         throw new Error(`Error consultando panel (${ovRes.status})`);
       }
       const json: OverviewData = await ovRes.json();
       setData(json);
+
+      if (brandRes.ok) {
+        const bJson = await brandRes.json();
+        if (bJson.brand) {
+          setBrandDraft(bJson.brand);
+        }
+      }
 
       if (payRes.ok) {
         const payJson = await payRes.json();
@@ -709,6 +729,110 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleLogoFileUpload = async (file: File) => {
+    setStatusMsg(null);
+    if (file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg")) {
+      const text = await file.text();
+      const b64 = btoa(unescape(encodeURIComponent(text)));
+      setBrandDraft((prev) => ({
+        ...prev,
+        logo_data_url: `data:image/svg+xml;base64,${b64}`,
+      }));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = String(reader.result || "");
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 256;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          setBrandDraft((prev) => ({
+            ...prev,
+            logo_data_url: canvas.toDataURL("image/png"),
+          }));
+        } else {
+          setBrandDraft((prev) => ({ ...prev, logo_data_url: rawUrl }));
+        }
+      };
+      img.onerror = () => {
+        setStatusMsg("No se pudo leer esa imagen. Usa PNG, SVG, JPG o WebP.");
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveBrandSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingBrand(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/brand-settings`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(brandDraft),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.brand) {
+        throw new Error(json.message || "Error guardando marca y colores.");
+      }
+      setBrandDraft(json.brand);
+      applyBrandState(json.brand);
+      setStatusMsg(
+        `Personalización guardada ("${json.brand.brand_name}"). El logotipo, favicon y colores ya se aplicaron en toda la tienda.`
+      );
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error
+          ? err.message
+          : "Error guardando personalización de marca."
+      );
+    } finally {
+      setSavingBrand(false);
+    }
+  };
+
+  const handleResetBrandDefaults = async () => {
+    setSavingBrand(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/brand-settings`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reset_defaults: true }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.brand) {
+        throw new Error(json.message || "Error restaurando diseño original.");
+      }
+      setBrandDraft(json.brand);
+      applyBrandState(json.brand);
+      setStatusMsg("Diseño original Aura Jewelry restaurado correctamente.");
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error ? err.message : "Error restaurando marca."
+      );
+    } finally {
+      setSavingBrand(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-8">
       <div className="border-b border-sandBorder pb-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
@@ -784,6 +908,7 @@ export default function AdminDashboardPage() {
             ["upsell", "Upsell (Manual / Auto)"],
             ["abandoned", "Carritos abandonados"],
             ["payments", "Pagos y Contra Entrega"],
+            ["brand", "Marca y Personalización"],
             ["orders", "Pedidos y leads"],
             ["chats", "Conversaciones WhatsApp"],
             ["sync", "Excel, CSV y Sheets"],
@@ -2114,6 +2239,354 @@ export default function AdminDashboardPage() {
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Pestaña Marca y Personalización */}
+      {!loading && !error && data && tab === "brand" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSaveBrandSettings}
+            className="lg:col-span-7 bg-white border border-sandBorder rounded-lg p-5 space-y-5"
+          >
+            <div className="border-b border-sandBorder pb-3">
+              <h2 className="font-serif text-2xl font-semibold text-ink">
+                Logotipo, marca y paleta de colores
+              </h2>
+              <p className="text-xs text-inkMuted mt-0.5">
+                Personaliza el logotipo (también actualiza el favicon de la pestaña), el nombre visible y todos los colores de tu tienda al instante.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label
+                  htmlFor="brand-name-input"
+                  className="block text-xs font-semibold text-ink mb-1"
+                >
+                  Nombre visible de la marca
+                </label>
+                <input
+                  id="brand-name-input"
+                  type="text"
+                  required
+                  value={brandDraft.brand_name}
+                  onChange={(e) =>
+                    setBrandDraft((prev) => ({
+                      ...prev,
+                      brand_name: e.target.value,
+                    }))
+                  }
+                  className="aura-input"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="brand-tagline-input"
+                  className="block text-xs font-semibold text-ink mb-1"
+                >
+                  Texto de la franja superior
+                </label>
+                <input
+                  id="brand-tagline-input"
+                  type="text"
+                  value={brandDraft.tagline}
+                  onChange={(e) =>
+                    setBrandDraft((prev) => ({
+                      ...prev,
+                      tagline: e.target.value,
+                    }))
+                  }
+                  className="aura-input text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 rounded-md bg-ivory border border-sandBorder space-y-3">
+              <p className="text-xs font-semibold text-ink">
+                Logotipo y Favicon de la tienda
+              </p>
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="w-16 h-16 rounded-lg border border-sandBorder bg-white flex items-center justify-center p-1.5 shrink-0">
+                  <img
+                    src={brandDraft.logo_data_url || "/favicon.svg"}
+                    alt="Vista previa de logotipo"
+                    className="w-full h-full object-contain rounded"
+                  />
+                </div>
+                <div className="space-y-2 flex-1 min-w-[220px]">
+                  <input
+                    id="brand-logo-file"
+                    type="file"
+                    accept=".png,.svg,.jpg,.jpeg,.webp,image/png,image/svg+xml,image/jpeg,image/webp"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      void handleLogoFileUpload(f);
+                    }}
+                    className="block text-xs text-ink"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBrandDraft((prev) => ({
+                          ...prev,
+                          logo_data_url: "/favicon.svg",
+                        }))
+                      }
+                      className="min-h-[36px] px-3 rounded border border-sandBorder bg-white text-xs font-medium text-ink hover:bg-sand"
+                    >
+                      Usar logotipo Aura original
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="brand-logo-url"
+                  className="block text-[11px] text-inkMuted mb-1"
+                >
+                  O pega una URL externa de imagen (https://...)
+                </label>
+                <input
+                  id="brand-logo-url"
+                  type="text"
+                  value={brandDraft.logo_data_url}
+                  onChange={(e) =>
+                    setBrandDraft((prev) => ({
+                      ...prev,
+                      logo_data_url: e.target.value,
+                    }))
+                  }
+                  className="aura-input font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-ink">
+                Paletas rápidas recomendadas (1 clic)
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {BRAND_COLOR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.preset_name}
+                    type="button"
+                    onClick={() =>
+                      setBrandDraft((prev) => ({
+                        ...prev,
+                        color_ivory: preset.color_ivory,
+                        color_sand: preset.color_sand,
+                        color_sand_border: preset.color_sand_border,
+                        color_ink: preset.color_ink,
+                        color_ink_muted: preset.color_ink_muted,
+                        color_gold: preset.color_gold,
+                        color_gold_light: preset.color_gold_light,
+                        color_gold_dark: preset.color_gold_dark,
+                        preset_name: preset.preset_name,
+                      }))
+                    }
+                    className={`min-h-[44px] p-2 rounded-md border text-left text-xs transition-colors ${
+                      brandDraft.preset_name === preset.preset_name
+                        ? "border-gold bg-sand font-semibold"
+                        : "border-sandBorder bg-ivory hover:bg-sand/60"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 mb-1">
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-black/15"
+                        style={{ backgroundColor: preset.color_ivory }}
+                      />
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-black/15"
+                        style={{ backgroundColor: preset.color_ink }}
+                      />
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-black/15"
+                        style={{ backgroundColor: preset.color_gold }}
+                      />
+                    </span>
+                    <span className="block truncate text-ink">
+                      {preset.preset_name}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-ink">
+                Personalización manual de colores (Hex)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(
+                  [
+                    ["color_ivory", "Fondo principal de la tienda"],
+                    ["color_sand", "Fondo secundario y tarjetas"],
+                    ["color_sand_border", "Bordes y separadores"],
+                    ["color_ink", "Botones principales y títulos"],
+                    ["color_ink_muted", "Textos secundarios"],
+                    ["color_gold", "Color de acento / botones CTA"],
+                    ["color_gold_light", "Resaltado suave / insignias"],
+                    ["color_gold_dark", "Acento oscuro legible"],
+                  ] as const
+                ).map(([fieldKey, label]) => (
+                  <label
+                    key={fieldKey}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded border border-sandBorder bg-ivory text-xs"
+                  >
+                    <span className="font-medium text-ink">{label}</span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      <input
+                        type="color"
+                        aria-label={label}
+                        value={brandDraft[fieldKey]}
+                        onChange={(e) =>
+                          setBrandDraft((prev) => ({
+                            ...prev,
+                            preset_name: "Personalizado",
+                            [fieldKey]: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-8 h-8 rounded border border-sandBorder cursor-pointer bg-transparent p-0"
+                      />
+                      <input
+                        type="text"
+                        aria-label={`${label} hex`}
+                        value={brandDraft[fieldKey]}
+                        onChange={(e) =>
+                          setBrandDraft((prev) => ({
+                            ...prev,
+                            preset_name: "Personalizado",
+                            [fieldKey]: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-20 px-2 py-1 rounded border border-sandBorder bg-white font-mono text-xs text-ink"
+                      />
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={savingBrand}
+                className="min-h-[44px] px-5 rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted disabled:opacity-50"
+              >
+                {savingBrand
+                  ? "Aplicando en toda la tienda..."
+                  : "Guardar personalización en la tienda"}
+              </button>
+              <button
+                type="button"
+                disabled={savingBrand}
+                onClick={() => void handleResetBrandDefaults()}
+                className="min-h-[44px] px-4 rounded-md border border-sandBorder bg-white text-sm font-medium text-ink hover:bg-sand"
+              >
+                Restaurar diseño original Aura
+              </button>
+            </div>
+          </form>
+
+          {/* Vista previa en vivo de marca */}
+          <div className="lg:col-span-5 bg-white border border-sandBorder rounded-lg p-5 space-y-4">
+            <h3 className="font-serif text-xl font-semibold text-ink">
+              Vista previa en tiempo real
+            </h3>
+            <p className="text-xs text-inkMuted">
+              Así lucirá tu encabezado, botones y paleta en toda la tienda al guardar.
+            </p>
+            <div
+              className="rounded-lg border overflow-hidden shadow-sm"
+              style={{
+                backgroundColor: brandDraft.color_ivory,
+                borderColor: brandDraft.color_sand_border,
+                color: brandDraft.color_ink,
+              }}
+            >
+              <div
+                className="px-3 py-1.5 text-[11px] text-center"
+                style={{
+                  backgroundColor: brandDraft.color_ink,
+                  color: brandDraft.color_ivory,
+                }}
+              >
+                {brandDraft.tagline || "Franja superior informativa"}
+              </div>
+              <div
+                className="px-4 py-3 border-b flex items-center justify-between gap-2"
+                style={{ borderColor: brandDraft.color_sand_border }}
+              >
+                <span className="inline-flex items-center gap-2 font-serif text-lg font-semibold">
+                  <img
+                    src={brandDraft.logo_data_url || "/favicon.svg"}
+                    alt="Preview logo"
+                    className="w-6 h-6 rounded object-contain"
+                  />
+                  <span>{brandDraft.brand_name || "Aura Jewelry"}</span>
+                </span>
+                <span
+                  className="px-2.5 py-1 rounded text-xs font-semibold"
+                  style={{
+                    backgroundColor: brandDraft.color_ink,
+                    color: brandDraft.color_ivory,
+                  }}
+                >
+                  Carrito 0
+                </span>
+              </div>
+              <div className="p-4 space-y-3">
+                <span
+                  className="inline-block px-2 py-0.5 rounded text-[11px] font-bold"
+                  style={{
+                    backgroundColor: brandDraft.color_gold_light,
+                    color: brandDraft.color_ink,
+                  }}
+                >
+                  Paleta: {brandDraft.preset_name}
+                </span>
+                <p className="font-serif text-2xl font-semibold leading-tight">
+                  Joyería contemporánea para destacar
+                </p>
+                <p
+                  className="text-xs"
+                  style={{ color: brandDraft.color_ink_muted }}
+                >
+                  Precios en pesos colombianos, envíos y asesoría por WhatsApp.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <span
+                    className="px-3 py-2 rounded text-xs font-semibold"
+                    style={{
+                      backgroundColor: brandDraft.color_ink,
+                      color: brandDraft.color_ivory,
+                    }}
+                  >
+                    Explorar catálogo
+                  </span>
+                  <span
+                    className="px-3 py-2 rounded text-xs font-semibold text-white"
+                    style={{ backgroundColor: brandDraft.color_gold }}
+                  >
+                    Probar WhatsApp AI
+                  </span>
+                </div>
+                <div
+                  className="p-3 rounded border text-xs"
+                  style={{
+                    backgroundColor: brandDraft.color_sand,
+                    borderColor: brandDraft.color_sand_border,
+                  }}
+                >
+                  Tarjeta secundaria de producto · Desde $ 159.000 COP
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

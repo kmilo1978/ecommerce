@@ -4,6 +4,7 @@ import React, { useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCart } from "./CartContext";
+import { useBrandTheme } from "./BrandThemeProvider";
 
 const NAV_LINKS = [
   { href: "/", label: "Inicio" },
@@ -19,7 +20,9 @@ const NAV_LINKS = [
 export function SiteShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { itemCount } = useCart();
+  const { brand } = useBrandTheme();
   const mobileDialogRef = useRef<HTMLDialogElement>(null);
+  const logoSrc = brand.logo_data_url || "/favicon.svg";
 
   const openMobileMenu = () => {
     mobileDialogRef.current?.showModal();
@@ -33,9 +36,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
     <div className="min-h-dvh flex flex-col pb-16 md:pb-0">
       {/* Franja informativa de demostración */}
       <div className="bg-ink text-ivory text-xs sm:text-sm py-2 px-4 text-center border-b border-inkMuted/30">
-        <span>
-          Catálogo de demostración Aura Jewelry: precios en pesos colombianos (COP) e inventarios simulados.
-        </span>
+        <span>{brand.tagline}</span>
       </div>
 
       {/* Navegación principal */}
@@ -56,13 +57,13 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
               className="inline-flex items-center gap-2 font-serif text-xl sm:text-2xl tracking-tight font-semibold text-ink whitespace-nowrap"
             >
               <img
-                src="/favicon.svg"
-                alt=""
+                src={logoSrc}
+                alt={`Logotipo ${brand.brand_name}`}
                 width={28}
                 height={28}
-                className="w-7 h-7 rounded-md shrink-0"
+                className="w-7 h-7 rounded-md object-contain shrink-0"
               />
-              <span>Aura Jewelry</span>
+              <span>{brand.brand_name}</span>
             </Link>
           </div>
 
@@ -168,8 +169,15 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
       <footer className="bg-ink text-ivory border-t border-inkMuted/40 mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 grid grid-cols-1 md:grid-cols-3 gap-8">
           <div>
-            <p className="font-serif text-2xl font-semibold text-ivory">
-              Aura Jewelry
+            <p className="inline-flex items-center gap-2 font-serif text-2xl font-semibold text-ivory">
+              <img
+                src={logoSrc}
+                alt={`Logotipo ${brand.brand_name}`}
+                width={28}
+                height={28}
+                className="w-7 h-7 rounded-md object-contain shrink-0"
+              />
+              <span>{brand.brand_name}</span>
             </p>
             <p className="mt-3 text-sm text-sand leading-relaxed">
               Tienda de demostración de comercio conversacional construida sobre Medusa.js v2, Next.js y una capa de herramientas HTTP lista para Lety.ai y WhatsApp.
