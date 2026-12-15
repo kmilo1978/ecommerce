@@ -2,6 +2,7 @@ import { MedusaContainer } from "@medusajs/framework/types";
 import {
   ContainerRegistrationKeys,
   Modules,
+  ProductStatus,
   PromotionActions,
 } from "@medusajs/framework/utils";
 import {
@@ -9,8 +10,11 @@ import {
   addToCartWorkflow,
   completeCartWorkflow,
   createCartWorkflow,
+  createInventoryLevelsWorkflow,
   createPaymentCollectionForCartWorkflow,
   createPaymentSessionsWorkflow,
+  createProductCategoriesWorkflow,
+  createProductsWorkflow,
   createPromotionsWorkflow,
   deletePromotionsWorkflow,
   updateCartPromotionsWorkflow,
@@ -1109,6 +1113,168 @@ export async function updateCatalogProductDemo(
       },
     });
   }
+}
+
+function slugifyHandle(text: string): string {
+  return normalizeText(text)
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+}
+
+export async function createCatalogProductFromImport(
+  container: MedusaContainer,
+  input: {
+    sku: string;
+    title: string;
+    description?: string;
+    categoryName?: string;
+    priceCop: number;
+    inventoryQty?: number;
+    variantTitle?: string;
+    color?: string;
+    material?: string;
+    seoTitle?: string;
+    seoDescription?: string;
+    imageUrl?: string;
+  }
+) {
+  const query = container.resolve(ContainerRegistrationKeys.QUERY);
+  const cleanTitle = input.title.trim();
+  const cleanSku = input.sku.trim().toUpperCase();
+  const variantTitle = input.variantTitle?.trim() || "Única";
+  const categoryName = input.categoryName?.trim() || "Accesorios";
+  const catHandle = slugifyHandle(categoryName) || "accesorios";
+
+  const [{ data: channels }, { data: profiles }, { data: locations }, { data: cats }, { data: existingProds }] =
+    await Promise.all([
+      query.graph({ entity: "sales_channel", fields: ["id", "name"] }),
+      query.graph({ entity: "shipping_profile", fields: ["id", "type"] }),
+      query.graph({ entity: "stock_location", fields: ["id", "name"] }),
+      query.graph({ entity: "product_category", fields: ["id", "handle", "name"] }),
+      query.graph({ entity: "product", fields: ["id", "handle"] }),
+    ]);
+
+  const channelId = (channels as { id: string }[])[0]?.id;
+  const profileId =
+    (profiles as { id: string; type?: string }[]).find(
+      (p) => p.type === "default"
+    )?.id || (profiles as { id: string }[])[0]?.id;
+  const locationId = (locations as { id: string }[])[0]?.id;
+
+  let categoryId = (cats as { id: string; handle: string }[]).find(
+    (c) => c.handle === catHandle
+  )?.id;
+
+  if (!categoryId) {
+    const { result: newCats } = await createProductCategoriesWorkflow(
+      container
+    ).run({
+      input: {
+        product_categories: [
+          {
+            name: categoryName,
+            handle: catHandle,
+            is_active: true,
+          },
+        ],
+      },
+    });
+    categoryId = newCats[0]?.id;
+  }
+
+  const usedHandles = new Set(
+    (existingProds as { handle?: string }[]).map((p) => String(p.handle || ""))
+  );
+  let handle = slugifyHandle(cleanTitle) || slugifyHandle(cleanSku) || `pieza-${Date.now()}`;
+  if (usedHandles.has(handle)) {
+    handle = `${handle}-${cleanSku.toLowerCase().replace(/[^a-z0-9]/g, "").slice(-5) || Date.now().toString().slice(-4)}`;
+  }
+
+  const priceCop = Math.max(1000, Math.round(input.priceCop));
+  const usdAmount = Math.max(1, Math.round(priceCop / Number(process.env.DEMO_USD_TO_COP || 4000)));
+  const cleanImg = input.imageUrl?.trim() || "";
+
+  const { result: created } = await createProductsWorkflow(container).run({
+    input: {
+      products: [
+        {
+          title: cleanTitle,
+          subtitle: `${categoryName} · Aura Jewelry`,
+          description:
+            input.description?.trim() ||
+            `${cleanTitle} de la colección ${categoryName} de Aura Jewelry.`,
+          handle,
+          weight: 25,
+          status: ProductStatus.PUBLISHED,
+          shipping_profile_id: profileId,
+          category_ids: categoryId ? [categoryId] : [],
+          images: cleanImg ? [{ url: cleanImg }] : [],
+          thumbnail: cleanImg || undefined,
+          options: [{ title: "Variante", values: [variantTitle] }],
+          variants: [
+            {
+              title: variantTitle,
+              sku: cleanSku,
+              manage_inventory: true,
+              allow_backorder: false,
+              options: { Variante: variantTitle },
+              prices: [
+                { amount: priceCop, currency_code: "cop" },
+                { amount: usdAmount, currency_code: "usd" },
+              ],
+              metadata: {
+                color: input.color?.trim() || "",
+                simulated_demo_data: true,
+              },
+            },
+          ],
+          sales_channels: channelId ? [{ id: channelId }] : [],
+          metadata: {
+            base_sku: cleanSku,
+            material: input.material?.trim() || "Acabado premium",
+            color: input.color?.trim() || "",
+            seo_title: input.seoTitle?.trim() || "",
+            seo_description: input.seoDescription?.trim() || "",
+            simulated_demo_data: true,
+          },
+        },
+      ],
+    },
+  });
+
+  if (locationId) {
+    const qty = Math.max(0, Math.round(input.inventoryQty ?? 10));
+    const { data: invItems } = await query.graph({
+      entity: "inventory_item",
+      fields: ["id", "sku", "location_levels.id", "location_levels.location_id"],
+      filters: { sku: cleanSku },
+    });
+    const invItem = (invItems as {
+      id: string;
+      location_levels?: { location_id: string }[];
+    }[])[0];
+    if (invItem) {
+      const hasLevel = invItem.location_levels?.some(
+        (l) => l.location_id === locationId
+      );
+      if (!hasLevel) {
+        await createInventoryLevelsWorkflow(container).run({
+          input: {
+            inventory_levels: [
+              {
+                location_id: locationId,
+                inventory_item_id: invItem.id,
+                stocked_quantity: qty,
+              },
+            ],
+          },
+        });
+      }
+    }
+  }
+
+  return created[0];
 }
 
 export async function processWhatsAppMessage(

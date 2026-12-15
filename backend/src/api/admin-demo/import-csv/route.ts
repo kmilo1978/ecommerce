@@ -1,14 +1,23 @@
+import ExcelJS from "exceljs";
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http";
-import { ContainerRegistrationKeys, Modules, ProductStatus } from "@medusajs/framework/utils";
 import {
-  createInventoryLevelsWorkflow,
-  createProductCategoriesWorkflow,
-  createProductsWorkflow,
-} from "@medusajs/medusa/core-flows";
-import {
+  createCatalogProductFromImport,
   getRichCatalog,
   updateCatalogProductDemo,
 } from "../../../lib/aura-commerce";
+
+function normalizeRowKeys(rawRow: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawRow)) {
+    const cleanKey = k
+      .trim()
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+    out[cleanKey] = String(v ?? "").trim();
+  }
+  return out;
+}
 
 function parseSimpleCsv(text: string): Record<string, string>[] {
   const lines = text
@@ -50,36 +59,114 @@ function parseSimpleCsv(text: string): Record<string, string>[] {
   });
 }
 
-function slugify(val: string): string {
-  return val
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+async function parseXlsxBase64(base64Data: string): Promise<Record<string, string>[]> {
+  const cleanB64 = base64Data.includes(",") ? base64Data.split(",")[1] : base64Data;
+  const buf = Buffer.from(cleanB64, "base64");
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buf as unknown as ArrayBuffer);
+
+  const sheet =
+    workbook.worksheets.find((ws) => ws.name.toLowerCase() !== "instrucciones") ||
+    workbook.worksheets[0];
+  if (!sheet || sheet.rowCount < 2) return [];
+
+  const headerRow = sheet.getRow(1);
+  const headers: string[] = [];
+  headerRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+    headers[colNumber] = String(cell.value ?? "").trim();
+  });
+
+  const rows: Record<string, string>[] = [];
+  for (let rIdx = 2; rIdx <= sheet.rowCount; rIdx++) {
+    const rowObj = sheet.getRow(rIdx);
+    const record: Record<string, string> = {};
+    let hasAnyValue = false;
+    for (let c = 1; c < headers.length; c++) {
+      const h = headers[c];
+      if (!h) continue;
+      const cellVal = rowObj.getCell(c).value;
+      const textVal =
+        cellVal && typeof cellVal === "object" && "text" in cellVal
+          ? String((cellVal as { text: unknown }).text ?? "")
+          : cellVal && typeof cellVal === "object" && "result" in cellVal
+            ? String((cellVal as { result: unknown }).result ?? "")
+            : String(cellVal ?? "");
+      if (textVal.trim()) hasAnyValue = true;
+      record[h] = textVal.trim();
+    }
+    if (hasAnyValue) rows.push(record);
+  }
+  return rows;
 }
 
 export async function POST(req: MedusaRequest, res: MedusaResponse) {
-  const body = (req.body || {}) as { csv_text?: string };
-  if (!body.csv_text) {
-    return res
-      .status(400)
-      .json({ ok: false, message: "Debes enviar 'csv_text' para importar." });
+  const body = (req.body || {}) as {
+    csv_text?: string;
+    xlsx_base64?: string;
+    file_name?: string;
+  };
+
+  if (!body.csv_text && !body.xlsx_base64) {
+    return res.status(400).json({
+      ok: false,
+      message: "Debes enviar 'csv_text' o 'xlsx_base64' para importar.",
+    });
   }
 
-  const parsed = parseSimpleCsv(body.csv_text);
+  let rawRows: Record<string, string>[] = [];
+  try {
+    rawRows = body.xlsx_base64
+      ? await parseXlsxBase64(body.xlsx_base64)
+      : parseSimpleCsv(body.csv_text || "");
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      message:
+        err instanceof Error
+          ? `No se pudo leer el archivo: ${err.message}`
+          : "Archivo Excel o CSV inválido.",
+    });
+  }
+
   const catalog = await getRichCatalog(req.scope);
   const rate = Number(process.env.DEMO_USD_TO_COP || 4000);
 
   let updated = 0;
   let created = 0;
+  let skipped = 0;
   const rejected: { row: number; reason: string }[] = [];
-  const toCreate: Record<string, string>[] = [];
 
-  for (let i = 0; i < parsed.length; i++) {
-    const row = parsed[i];
-    const sku = row["SKU"] || row["Variant SKU"] || "";
-    const handle = row["Handle"] || "";
+  for (let i = 0; i < rawRows.length; i++) {
+    const row = normalizeRowKeys(rawRows[i]);
+    const sku = row["sku"] || row["variant sku"] || "";
+    const handle = row["handle"] || "";
+    const title = row["nombre"] || row["title"] || "";
+    const description = row["descripcion"] || row["description"] || "";
+    const categoryName = row["categoria"] || row["category"] || "";
+    const variantTitle = row["variante"] || row["variant"] || "";
+    const color = row["color"] || "";
+    const material = row["material"] || "";
+    const seoTitle = row["titulo seo"] || row["seo_title"] || "";
+    const seoDescription = row["meta description"] || row["seo_description"] || "";
+    const imageUrl =
+      row["url imagen principal"] || row["url de imagen principal"] || row["image_url"] || "";
+
+    const priceField = row["precio cop"] || row["price_cop"] || "";
+    const usdField = row["variant price"] || "";
+    const rawPriceCop = priceField
+      ? Number(priceField.replace(/[^\d.-]/g, ""))
+      : usdField
+        ? Math.round((Number(usdField) * rate) / 100) * 100
+        : undefined;
+
+    const invField = row["inventario"] ?? row["variant inventory qty"] ?? "";
+    const rawInventory =
+      invField !== undefined && invField !== "" ? Number(invField) : undefined;
+
+    if (rawPriceCop !== undefined && Number.isNaN(rawPriceCop)) {
+      rejected.push({ row: i + 2, reason: "Precio inválido" });
+      continue;
+    }
 
     const matchedProduct = catalog.find(
       (p) =>
@@ -87,174 +174,64 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
         (sku && p.variants.some((v) => v.sku.toLowerCase() === sku.toLowerCase()))
     );
 
-    if (!matchedProduct) {
-      if (row["Nombre"] || row["Title"]) {
-        toCreate.push(row);
-      } else {
-        rejected.push({ row: i + 2, reason: "Falta Nombre/Title para crear producto" });
-      }
+    if (matchedProduct) {
+      const matchedVariant =
+        matchedProduct.variants.find(
+          (v) => v.sku.toLowerCase() === sku.toLowerCase()
+        ) || matchedProduct.variants[0];
+
+      await updateCatalogProductDemo(req.scope, {
+        productId: matchedProduct.id,
+        variantId: matchedVariant.id,
+        title: title || undefined,
+        description: description || undefined,
+        seoTitle: seoTitle || undefined,
+        seoDescription: seoDescription || undefined,
+        priceCop: rawPriceCop,
+        inventoryQty:
+          rawInventory !== undefined && !Number.isNaN(rawInventory)
+            ? rawInventory
+            : undefined,
+        inventoryItemId: matchedVariant.inventory_item_id || undefined,
+        locationId: matchedVariant.location_id || undefined,
+        imageUrl: imageUrl || undefined,
+      });
+      updated++;
       continue;
     }
 
-    const matchedVariant =
-      matchedProduct.variants.find(
-        (v) => v.sku.toLowerCase() === sku.toLowerCase()
-      ) || matchedProduct.variants[0];
-
-    const rawPriceCop = row["Precio COP"]
-      ? Number(row["Precio COP"])
-      : row["Variant Price"]
-      ? Math.round((Number(row["Variant Price"]) * rate) / 100) * 100
-      : undefined;
-
-    const rawInventory =
-      row["Inventario"] !== undefined && row["Inventario"] !== ""
-        ? Number(row["Inventario"])
-        : row["Variant Inventory Qty"]
-        ? Number(row["Variant Inventory Qty"])
-        : undefined;
-
-    if (rawPriceCop !== undefined && Number.isNaN(rawPriceCop)) {
-      rejected.push({ row: i + 2, reason: "Precio inválido" });
-      continue;
-    }
-
-    await updateCatalogProductDemo(req.scope, {
-      productId: matchedProduct.id,
-      variantId: matchedVariant.id,
-      title: row["Nombre"] || row["Title"] || undefined,
-      priceCop: rawPriceCop,
-      inventoryQty:
-        rawInventory !== undefined && !Number.isNaN(rawInventory)
-          ? rawInventory
-          : undefined,
-      inventoryItemId: matchedVariant.inventory_item_id || undefined,
-      locationId: matchedVariant.location_id || undefined,
-    });
-    updated++;
-  }
-
-  // Crear productos nuevos en Medusa si no existían aún
-  if (toCreate.length) {
-    const productModule = req.scope.resolve(Modules.PRODUCT);
-    const fulfillmentModule = req.scope.resolve(Modules.FULFILLMENT);
-    const salesChannelModule = req.scope.resolve(Modules.SALES_CHANNEL);
-    const query = req.scope.resolve(ContainerRegistrationKeys.QUERY);
-
-    const existingCats = await productModule.listProductCategories({}, { take: 50 });
-    const catMap = new Map(existingCats.map((c) => [c.handle, c.id]));
-
-    const newCatNames = Array.from(
-      new Set(
-        toCreate
-          .map((r) => (r["Categoría"] || r["Type"] || "General").trim())
-          .filter(Boolean)
-      )
-    );
-    const missingCats = newCatNames.filter((n) => !catMap.has(slugify(n)));
-    if (missingCats.length) {
-      const { result: createdCats } = await createProductCategoriesWorkflow(
-        req.scope
-      ).run({
-        input: {
-          product_categories: missingCats.map((name) => ({
-            name,
-            handle: slugify(name),
-            is_active: true,
-          })),
-        },
+    if (sku && title && typeof rawPriceCop === "number" && rawPriceCop > 0) {
+      await createCatalogProductFromImport(req.scope, {
+        sku,
+        title,
+        description,
+        categoryName,
+        priceCop: rawPriceCop,
+        inventoryQty:
+          rawInventory !== undefined && !Number.isNaN(rawInventory)
+            ? rawInventory
+            : 10,
+        variantTitle,
+        color,
+        material,
+        seoTitle,
+        seoDescription,
+        imageUrl,
       });
-      for (const c of createdCats) catMap.set(c.handle, c.id);
-    }
-
-    const [shippingProfile] = await fulfillmentModule.listShippingProfiles({
-      type: "default",
-    });
-    const [salesChannel] = await salesChannelModule.listSalesChannels();
-    const { data: locations } = await query.graph({
-      entity: "stock_location",
-      fields: ["id"],
-    });
-    const locationId = (locations as { id: string }[])[0]?.id;
-
-    const skuQtyMap = new Map<string, number>();
-    await createProductsWorkflow(req.scope).run({
-      input: {
-        products: toCreate.map((row, idx) => {
-          const title = (row["Nombre"] || row["Title"]).trim();
-          const catName = (row["Categoría"] || row["Type"] || "General").trim();
-          const catId = catMap.get(slugify(catName));
-          const sku =
-            (row["SKU"] || row["Variant SKU"] || "").trim() ||
-            `SKU-${Date.now()}-${idx + 1}`;
-          const variantTitle =
-            (row["Variante"] || row["Option1 Value"] || "Única").trim();
-          const priceCop = row["Precio COP"]
-            ? Number(row["Precio COP"])
-            : Math.round((Number(row["Variant Price"] || 0) * rate) / 100) * 100;
-          const qty = Number(row["Inventario"] || row["Variant Inventory Qty"] || 10);
-          skuQtyMap.set(sku, Number.isFinite(qty) ? qty : 10);
-
-          const mainImg = (row["URL de imagen principal"] || row["Image Src"] || "").trim();
-          const imgs = mainImg ? [{ url: mainImg }] : [];
-
-          return {
-            title,
-            description: (row["Descripción"] || row["Body (HTML)"] || title).trim(),
-            handle: (row["Handle"] || slugify(title) || sku.toLowerCase()).trim(),
-            status: ProductStatus.PUBLISHED,
-            shipping_profile_id: shippingProfile?.id,
-            category_ids: catId ? [catId] : [],
-            images: imgs,
-            thumbnail: mainImg || undefined,
-            options: [{ title: "Presentación", values: [variantTitle] }],
-            variants: [
-              {
-                title: variantTitle,
-                sku,
-                manage_inventory: true,
-                options: { Presentación: variantTitle },
-                prices: [{ amount: priceCop || 50000, currency_code: "cop" }],
-              },
-            ],
-            sales_channels: salesChannel ? [{ id: salesChannel.id }] : [],
-            metadata: {
-              material: row["Material"] || "",
-              color: row["Color"] || "",
-              simulated_demo_data: true,
-            },
-          };
-        }),
-      },
-    });
-    created = toCreate.length;
-
-    if (locationId) {
-      const { data: invItems } = await query.graph({
-        entity: "inventory_item",
-        fields: ["id", "sku", "location_levels.id"],
-      });
-      const levels = (invItems as { id: string; sku: string | null; location_levels?: unknown[] }[])
-        .filter((it) => it.sku && skuQtyMap.has(it.sku) && !it.location_levels?.length)
-        .map((it) => ({
-          location_id: locationId,
-          inventory_item_id: it.id,
-          stocked_quantity: skuQtyMap.get(it.sku!)!,
-        }));
-      if (levels.length) {
-        await createInventoryLevelsWorkflow(req.scope).run({
-          input: { inventory_levels: levels },
-        });
-      }
+      created++;
+    } else {
+      skipped++;
     }
   }
 
   return res.json({
     ok: true,
+    source: body.file_name || (body.xlsx_base64 ? "excel.xlsx" : "csv_text"),
     report: {
-      rows_received: parsed.length,
-      created_in_medusa: created,
+      rows_received: rawRows.length,
       updated_in_medusa: updated,
+      created_in_medusa: created,
+      skipped_unmatched: skipped,
       rejected_count: rejected.length,
       rejected,
     },

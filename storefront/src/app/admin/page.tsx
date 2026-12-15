@@ -131,6 +131,7 @@ export default function AdminDashboardPage() {
 
   const [csvText, setCsvText] = useState("");
   const [syncResult, setSyncResult] = useState<string | null>(null);
+  const [importingExcel, setImportingExcel] = useState(false);
 
   // Estado pasarela Bold Colombia
   const [paymentSettings, setPaymentSettings] =
@@ -526,6 +527,47 @@ export default function AdminDashboardPage() {
     await loadOverview();
   };
 
+  const handleUploadExcelFile = async (file: File) => {
+    setSyncResult(null);
+    if (file.name.toLowerCase().endsWith(".csv")) {
+      const text = await file.text();
+      setCsvText(text);
+      return;
+    }
+    setImportingExcel(true);
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuf);
+      let binary = "";
+      for (let i = 0; i < bytes.byteLength; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      const b64 = btoa(binary);
+      const res = await fetch(`${MEDUSA_BACKEND_URL}/admin-demo/import-csv`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          xlsx_base64: b64,
+          file_name: file.name,
+        }),
+      });
+      const json = await res.json();
+      setSyncResult(JSON.stringify(json, null, 2));
+      if (json.ok) {
+        setStatusMsg(
+          `Excel "${file.name}" cargado en automático: ${json.report?.updated_in_medusa || 0} actualizados, ${json.report?.created_in_medusa || 0} creados.`
+        );
+      }
+      await loadOverview();
+    } catch (err) {
+      setSyncResult(
+        err instanceof Error ? err.message : "Error cargando el archivo Excel."
+      );
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
   const handleSheetsSync = async () => {
     setSyncResult(null);
     const res = await fetch(`${MEDUSA_BACKEND_URL}/admin-demo/sheets-sync`, {
@@ -744,7 +786,7 @@ export default function AdminDashboardPage() {
             ["payments", "Pagos y Contra Entrega"],
             ["orders", "Pedidos y leads"],
             ["chats", "Conversaciones WhatsApp"],
-            ["sync", "CSV y Google Sheets"],
+            ["sync", "Excel, CSV y Sheets"],
           ] as [AdminTab, string][]
         ).map(([id, label]) => (
           <button
@@ -2068,26 +2110,39 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
-      {/* Pestaña CSV y Google Sheets */}
+      {/* Pestaña Excel, CSV y Google Sheets */}
       {!loading && !error && data && tab === "sync" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white border border-sandBorder rounded-lg p-5 space-y-4">
-            <h2 className="font-serif text-2xl font-semibold text-ink">
-              Importar actualización desde CSV
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-serif text-2xl font-semibold text-ink">
+                Cargar catálogo desde Excel (.xlsx) o CSV
+              </h2>
+              <a
+                href={`${MEDUSA_BACKEND_URL}/admin-demo/export?format=sample-xlsx`}
+                className="min-h-[44px] px-4 inline-flex items-center rounded-md bg-gold text-white text-xs font-semibold hover:bg-goldDark"
+              >
+                Descargar Excel de muestra (.xlsx)
+              </a>
+            </div>
             <p className="text-xs text-inkMuted">
-              Pega filas del CSV exportado (`SKU,Nombre,Precio COP,Inventario`) o selecciona un archivo `.csv` local para actualizar Medusa al instante.
+              Sube directamente un archivo <strong>.xlsx</strong> (se carga en automático en Medusa actualizando SKUs existentes o creando productos nuevos) o pega filas CSV abajo.
             </p>
             <input
               type="file"
-              accept=".csv,text/csv"
+              accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
-                void file.text().then(setCsvText);
+                void handleUploadExcelFile(file);
               }}
               className="block text-xs text-ink"
             />
+            {importingExcel && (
+              <p className="text-xs font-semibold text-goldDark" role="status">
+                Procesando archivo Excel y cargando productos en Medusa...
+              </p>
+            )}
             <textarea
               rows={7}
               value={csvText}
@@ -2098,10 +2153,10 @@ export default function AdminDashboardPage() {
             <button
               type="button"
               onClick={() => void handleImportCsv()}
-              disabled={!csvText.trim()}
+              disabled={!csvText.trim() || importingExcel}
               className="min-h-[44px] px-5 rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted disabled:opacity-50"
             >
-              Aplicar importación en Medusa
+              Aplicar importación CSV en Medusa
             </button>
           </div>
 
