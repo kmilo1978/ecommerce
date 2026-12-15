@@ -9,6 +9,9 @@ export async function PATCH(req: MedusaRequest, res: MedusaResponse) {
   const body = (req.body || {}) as {
     variant_id?: string;
     title?: string;
+    description?: string;
+    seo_title?: string;
+    seo_description?: string;
     price_cop?: number;
     inventory_qty?: number;
     image_url?: string;
@@ -30,6 +33,9 @@ export async function PATCH(req: MedusaRequest, res: MedusaResponse) {
     productId: product.id,
     variantId: variant.id,
     title: body.title,
+    description: body.description,
+    seoTitle: body.seo_title,
+    seoDescription: body.seo_description,
     priceCop:
       typeof body.price_cop === "number" ? body.price_cop : undefined,
     inventoryQty:
