@@ -1927,7 +1927,14 @@ export default function AdminDashboardPage() {
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-3 pt-1">
+                <p className="text-xs text-inkMuted">
+                  Estado: <strong className="text-ink">Sincronizado en vivo con Lety.ai y WhatsApp</strong> (<code className="font-mono">/agent/tools/get_store_features</code>). Cualquier cambio que guardes en Bold, Contra Entrega, Upsell, Promociones o Catálogo se refleja de inmediato en el asesor.{" "}
+                  <Link href="/whatsapp" className="underline font-semibold text-goldDark">
+                    Probar en Asesor WhatsApp
+                  </Link>
+                </p>
+
+                <div className="flex flex-wrap gap-3 pt-1">
                 <button
                   type="submit"
                   disabled={savingBold}

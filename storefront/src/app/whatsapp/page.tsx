@@ -23,15 +23,38 @@ type ChatTurn = {
   order?: { id: string; display_id: number; status: string; total: number } | null;
 };
 
+type SyncedFeatures = {
+  synced_at: string;
+  catalog_count: number;
+  payment_options: {
+    simulated_demo_enabled: boolean;
+    bold: {
+      enabled: boolean;
+      ready: boolean;
+      environment: string;
+      payment_methods: string[];
+    };
+    cash_on_delivery: {
+      enabled: boolean;
+      allow_full: boolean;
+      allow_advance: boolean;
+      advance_percent: number;
+    };
+  };
+  active_promotions: { id: string; code: string; discount_type: string; value: number }[];
+  upsell_rules: { category_handle: string; category_name: string; mode: string }[];
+  lety_system_prompt: string;
+};
+
 const QUICK_SCENARIOS = [
   "Busco una pulsera",
-  "Quiero comprar un collar en oro",
-  "¿Cuánto cuesta la Pulsera Ancla en Cuero?",
+  "¿Qué formas de pago y contra entrega tienen?",
+  "¿Qué promociones tienen?",
   "Muéstrame fotografías de la Pulsera 7 Chakras",
-  "¿Hay disponibilidad de la variante Dorado?",
   "Agrega Pulsera 7 Chakras Azul y Collar Ave Minimalista al carrito",
   "Recomiéndame algo por menos de 150 mil pesos",
-  "Generar pedido de prueba",
+  "Confirmar pedido contra entrega 100%",
+  "Confirmar pedido adelantando el 30%",
   "Consultar estado de mi pedido",
 ];
 
@@ -59,6 +82,27 @@ function WhatsAppInner() {
     status: string;
     total: number;
   } | null>(null);
+  const [features, setFeatures] = useState<SyncedFeatures | null>(null);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+
+  const loadSyncedFeatures = async () => {
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/agent/tools/get_store_features`,
+        { cache: "no-store" }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        setFeatures(json);
+      }
+    } catch {
+      // Silencioso en caso de carga inicial
+    }
+  };
+
+  useEffect(() => {
+    void loadSyncedFeatures();
+  }, []);
 
   const listEndRef = useRef<HTMLDivElement>(null);
 
@@ -112,6 +156,9 @@ function WhatsAppInner() {
       }
       if (data.order) {
         setLastOrder(data.order);
+      }
+      if (data.synced_features) {
+        setFeatures(data.synced_features);
       }
 
       const botTurn: ChatTurn = {
@@ -390,6 +437,91 @@ function WhatsAppInner() {
                   Estado: {lastOrder.status} · Total: {formatCop(lastOrder.total)}
                 </p>
               </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-sandBorder rounded-lg p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">
+                Sincronización en vivo (Admin -&gt; Lety.ai)
+              </h3>
+              <button
+                type="button"
+                onClick={() => void loadSyncedFeatures()}
+                className="min-h-[32px] px-2.5 rounded border border-sandBorder bg-ivory text-[11px] font-semibold text-ink hover:bg-sand"
+              >
+                Refrescar
+              </button>
+            </div>
+            <p className="text-inkMuted">
+              Cualquier opción que marques en <Link href="/admin" className="underline font-medium text-goldDark">/admin</Link> se refleja aquí y en Lety.ai al instante.
+            </p>
+            {features ? (
+              <ul className="space-y-2 text-ink">
+                <li className="flex justify-between gap-2 border-b border-sandBorder pb-1.5">
+                  <span className="text-inkMuted">Catálogo vivo:</span>
+                  <span className="font-semibold">{features.catalog_count} piezas</span>
+                </li>
+                <li className="flex justify-between gap-2 border-b border-sandBorder pb-1.5">
+                  <span className="text-inkMuted">Contra Entrega:</span>
+                  <span className="font-semibold text-right">
+                    {features.payment_options.cash_on_delivery.enabled
+                      ? `Activo (${[
+                          features.payment_options.cash_on_delivery.allow_full ? "100%" : "",
+                          features.payment_options.cash_on_delivery.allow_advance
+                            ? `Anticipo ${features.payment_options.cash_on_delivery.advance_percent}%`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" + ")})`
+                      : "Deshabilitado"}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2 border-b border-sandBorder pb-1.5">
+                  <span className="text-inkMuted">Pasarela Bold:</span>
+                  <span className="font-semibold">
+                    {features.payment_options.bold.enabled && features.payment_options.bold.ready
+                      ? `Activo (${features.payment_options.bold.environment})`
+                      : "Modo simulado"}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2 border-b border-sandBorder pb-1.5">
+                  <span className="text-inkMuted">Cupones activos:</span>
+                  <span className="font-semibold text-right">
+                    {features.active_promotions.length
+                      ? features.active_promotions.map((p) => p.code).join(", ")
+                      : "Ninguno"}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span className="text-inkMuted">Reglas Upsell:</span>
+                  <span className="font-semibold text-right">
+                    {features.upsell_rules.some((r) => r.mode === "manual")
+                      ? `Manual (${features.upsell_rules
+                          .filter((r) => r.mode === "manual")
+                          .map((r) => r.category_name)
+                          .join(", ")})`
+                      : "Automático"}
+                  </span>
+                </li>
+              </ul>
+            ) : (
+              <p className="text-inkMuted">Cargando estado en vivo...</p>
+            )}
+            {features?.lety_system_prompt && (
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(features.lety_system_prompt);
+                  setCopiedPrompt(true);
+                  setTimeout(() => setCopiedPrompt(false), 2500);
+                }}
+                className="w-full min-h-[38px] px-3 rounded border border-sandBorder bg-ivory text-xs font-semibold text-ink hover:bg-sand"
+              >
+                {copiedPrompt
+                  ? "Contexto copiado para Lety.ai"
+                  : "Copiar contexto sincronizado para Lety.ai"}
+              </button>
             )}
           </div>
 

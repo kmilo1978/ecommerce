@@ -105,11 +105,57 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       },
     },
     {
+      name: "get_store_features",
+      method: "POST",
+      url: `${baseUrl}/agent/tools/get_store_features`,
+      description:
+        "Consulta en tiempo real las características activas en el Panel Administrativo: Pago Contra Entrega (100% o anticipo %), pasarela Bold Colombia, cupones activos, reglas de upsell y prompt sincronizado.",
+      parameters: {
+        type: "object",
+        properties: {},
+      },
+    },
+    {
+      name: "get_cart_upsell",
+      method: "POST",
+      url: `${baseUrl}/agent/tools/get_cart_upsell`,
+      description:
+        "Obtiene recomendaciones de upsell para un carrito respetando el modo Manual o Automático por categoría configurado en el Panel Admin.",
+      parameters: {
+        type: "object",
+        required: ["cart_id"],
+        properties: {
+          cart_id: { type: "string" },
+        },
+      },
+    },
+    {
+      name: "generate_bold_link",
+      method: "POST",
+      url: `${baseUrl}/agent/tools/generate_bold_link`,
+      description:
+        "Genera un enlace oficial de pagos Bold Colombia para el 100% del carrito o solo para el % de anticipo contra entrega cuando Bold está activo en el Panel Admin.",
+      parameters: {
+        type: "object",
+        required: ["cart_id"],
+        properties: {
+          cart_id: { type: "string" },
+          payment_mode: {
+            type: "string",
+            enum: ["prepaid", "cod_advance"],
+            description: "prepaid (100%) o cod_advance (anticipo %)",
+          },
+          advance_percent: { type: "number" },
+          description: { type: "string" },
+        },
+      },
+    },
+    {
       name: "generate_checkout",
       method: "POST",
       url: `${baseUrl}/agent/tools/generate_checkout`,
       description:
-        "Prepara envío y sesión de pago de prueba (pp_system_default) para devolver un enlace de checkout o completar el pedido demo.",
+        "Prepara envío y registra el pago (completo, Contra Entrega 100% o Contra Entrega con anticipo %) devolviendo enlace de checkout o completando el pedido.",
       parameters: {
         type: "object",
         required: ["cart_id"],
@@ -121,6 +167,11 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
           phone: { type: "string" },
           city: { type: "string" },
           address_1: { type: "string" },
+          payment_mode: {
+            type: "string",
+            enum: ["prepaid", "cod_full", "cod_advance"],
+          },
+          advance_percent: { type: "number" },
           complete_order: { type: "boolean", default: false },
         },
       },

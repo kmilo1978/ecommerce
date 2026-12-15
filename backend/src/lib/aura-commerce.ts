@@ -1301,7 +1301,10 @@ export async function processWhatsAppMessage(
     cartId: activeCartId,
   });
 
-  const catalog = await getRichCatalog(container);
+  const [catalog, features] = await Promise.all([
+    getRichCatalog(container),
+    getLiveAgentFeaturesSummary(container),
+  ]);
   let replyText = "";
   let intent = "catalog_browse";
   let productsShown: RichProduct[] = [];
@@ -1309,349 +1312,504 @@ export async function processWhatsAppMessage(
   let cartSnapshot: Record<string, unknown> | null = null;
   let orderSnapshot: Record<string, unknown> | null = null;
   let checkoutUrl: string | null = null;
+  let boldPaymentUrl: string | null = null;
 
-  // 1. Consultar estado de pedido
-  const orderMatch = msg.match(/(?:#|pedido\s*(?:numero|n[uú]mero)?\s*#?|order_)([a-zA-Z0-9_]+)/i);
-  if (
-    norm.includes("estado") ||
-    norm.includes("rastrear") ||
-    (norm.includes("pedido") && (orderMatch || norm.includes("mi pedido") || norm.includes("consultar")))
-  ) {
-    intent = "get_order_status";
-    const identifier = orderMatch ? orderMatch[1] : "";
-    const order = await getOrderSummary(container, identifier || "");
-    if (order) {
-      orderSnapshot = order;
-      lastOrderId = String(order.id);
-      replyText = `Tu pedido #${order.display_id} está registrado en estado "${order.status}" por un total de ${formatCop(Number(order.total || 0))} COP (entorno de pruebas).`;
-    } else {
-      replyText =
-        "Aún no encuentro un pedido asociado a este código. Si deseas, puedo ayudarte a generar un pedido de prueba con las piezas de tu carrito.";
-    }
-  }
-  // 2. Generar pedido de prueba o finalizar compra
-  else if (
-    norm.includes("generar pedido") ||
-    norm.includes("confirmar pedido") ||
-    norm.includes("finalizar compra") ||
-    norm.includes("hacer pedido") ||
-    norm.includes("checkout") ||
-    norm.includes("pagar")
-  ) {
-    intent = "generate_checkout";
-    if (!activeCartId) {
-      // Si pide pedido directo sin carrito previo, tomar último producto visto o recomendar agregar primero
-      if (lastHandle) {
-        const found = await findProductOrVariant(container, lastHandle);
-        if (found) {
-          const cart = await createAndPopulateCart(container, [
-            { variant_id: found.variant.id, quantity: 1 },
-          ]);
-          activeCartId = String(cart.id);
-        }
-      }
-    }
-    if (activeCartId) {
-      const completeNow =
-        norm.includes("generar pedido") ||
-        norm.includes("confirmar pedido") ||
-        norm.includes("pedido de prueba");
-      const result = await prepareCheckoutForCart(container, {
-        cartId: activeCartId,
-        firstName: params.customerName || "Cliente",
-        lastName: "WhatsApp Demo",
-        phone: params.customerPhone || "+57 300 000 0000",
-        email: "whatsapp.demo@aurajewelry.co",
-        completeOrder: completeNow,
-      });
-      cartSnapshot = result.cart;
-      checkoutUrl = result.checkout_url;
-      orderSnapshot = result.order;
-      if (result.order) {
-        lastOrderId = String(result.order.id);
-        replyText = `Listo, generé tu pedido de prueba #${result.order.display_id} con el proveedor de pago simulado por ${formatCop(Number(result.order.total || 0))} COP. Puedes consultarlo en cualquier momento escribiendo "estado de mi pedido #${result.order.display_id}".`;
-        await createCommercialLead(container, {
-          name: params.customerName || "Cliente WhatsApp Demo",
-          phone: params.customerPhone,
-          interest: `Pedido demo #${result.order.display_id}`,
-          source: "whatsapp_simulator",
-          cart_id: activeCartId,
-        });
-        activeCartId = null;
-      } else {
-        replyText = `Preparé tu enlace de checkout de prueba en Aura Jewelry: ${checkoutUrl}. También puedo confirmar el pedido de prueba directamente desde aquí si me escribes "generar pedido de prueba".`;
-      }
-    } else {
-      replyText =
-        "Tu carrito de demostración está vacío todavía. Dime qué pulsera, collar o pendientes quieres agregar y lo preparamos.";
-    }
-  }
-  // 3. Agregar productos al carrito (soporta agregar 2 productos en un mismo mensaje)
-  else if (
-    norm.includes("agregar") ||
-    norm.includes("anadir") ||
-    norm.includes("añadir") ||
-    norm.includes("sumar") ||
-    norm.includes("quiero comprar") ||
-    norm.includes("llev") ||
-    norm.includes("al carrito")
-  ) {
-    intent = "add_to_cart";
-    // Detectar si menciona dos piezas separadas por "y" o coma
-    const segments = msg.split(/\s+y\s+|,/i).map((s) => s.trim()).filter(Boolean);
-    const matchedItems: { product: RichProduct; variant: RichVariant }[] = [];
+  const asksPaymentOptions =
+    (norm.includes("forma de pago") ||
+      norm.includes("formas de pago") ||
+      norm.includes("metodo de pago") ||
+      norm.includes("metodos de pago") ||
+      norm.includes("como pago") ||
+      norm.includes("como puedo pagar") ||
+      norm.includes("aceptan") ||
+      norm.includes("tienen contra entrega") ||
+      norm.includes("tienen pago contra entrega") ||
+      norm.includes("manejan contra entrega")) &&
+    !norm.includes("generar pedido") &&
+    !norm.includes("confirmar pedido") &&
+    !norm.includes("finalizar compra");
 
-    for (const seg of segments) {
-      const segNorm = normalizeText(seg);
-      // Buscar coincidencia explícita en catálogo
-      let best: RichProduct | undefined;
-      let bestScore = 0;
-      for (const p of catalog) {
-        const pTokens = normalizeText(p.title).split(/\s+/).filter((t) => t.length >= 3);
-        let score = 0;
-        for (const t of pTokens) {
-          if (segNorm.includes(t)) score += 2;
-        }
-        if (segNorm.includes(normalizeText(p.category.slice(0, -1)))) score += 1;
-        if (score > bestScore) {
-          bestScore = score;
-          best = p;
-        }
-      }
-      if (best && bestScore >= 2) {
-        const variantPref = ["azul", "negro", "dorado", "plateado", "purpura"].find((c) =>
-          segNorm.includes(c)
+  // 0. Consultar opciones de pago y Contra Entrega sincronizadas con Admin
+  if (asksPaymentOptions) {
+    intent = "get_store_features";
+    const payParts: string[] = [];
+    if (features.payment_options.cash_on_delivery.enabled) {
+      const cod = features.payment_options.cash_on_delivery;
+      const sub: string[] = [];
+      if (cod.allow_full) sub.push("100% al recibir el paquete");
+      if (cod.allow_advance) {
+        sub.push(
+          `adelantando el ${cod.advance_percent}% hoy y pagando el ${100 - cod.advance_percent}% restante al recibir`
         );
-        const found = await findProductOrVariant(container, best.id, variantPref);
+      }
+      payParts.push(`- Pago Contra Entrega en Colombia: ${sub.join(" o ")}.`);
+    } else {
+      payParts.push(
+        "- Pago Contra Entrega: deshabilitado actualmente desde el Panel Administrativo."
+      );
+    }
+
+    if (
+      features.payment_options.bold.enabled &&
+      features.payment_options.bold.ready
+    ) {
+      payParts.push(
+        `- Bold Colombia (${features.payment_options.bold.environment}): enlace de pago con ${features.payment_options.bold.payment_methods.join(", ")}.`
+      );
+    } else {
+      payParts.push(
+        "- Pago en línea de demostración (pp_system_default): activo para pedidos de prueba sin tarjeta real."
+      );
+    }
+
+    if (features.active_promotions.length) {
+      payParts.push(
+        `- Cupones activos hoy: ${features.active_promotions.map((p) => `${p.code} (${p.discount_type === "percentage" ? `${p.value}%` : formatCop(p.value)})`).join(", ")}.`
+      );
+    }
+
+    replyText = `Estas son nuestras opciones activas hoy (sincronizadas en vivo con el Panel Admin):\n${payParts.join("\n")}\nDime si deseas confirmar tu pedido con alguna de estas opciones.`;
+  }
+  // 1. Consultar estado de pedido
+  else {
+    const orderMatch = msg.match(
+      /(?:#|pedido\s*(?:numero|n[uú]mero)?\s*#?|order_)([a-zA-Z0-9_]+)/i
+    );
+    if (
+      norm.includes("estado") ||
+      norm.includes("rastrear") ||
+      (norm.includes("pedido") &&
+        (orderMatch || norm.includes("mi pedido") || norm.includes("consultar")))
+    ) {
+      intent = "get_order_status";
+      const identifier = orderMatch ? orderMatch[1] : "";
+      const order = await getOrderSummary(container, identifier || "");
+      if (order) {
+        orderSnapshot = order;
+        lastOrderId = String(order.id);
+        replyText = `Tu pedido #${order.display_id} está registrado en estado "${order.status}" por un total de ${formatCop(Number(order.total || 0))} COP (entorno de pruebas).`;
+      } else {
+        replyText =
+          "Aún no encuentro un pedido asociado a este código. Si deseas, puedo ayudarte a generar un pedido de prueba con las piezas de tu carrito.";
+      }
+    }
+    // 2. Generar pedido de prueba, Contra Entrega o Bold
+    else if (
+      norm.includes("generar pedido") ||
+      norm.includes("confirmar pedido") ||
+      norm.includes("finalizar compra") ||
+      norm.includes("hacer pedido") ||
+      norm.includes("checkout") ||
+      norm.includes("contra entrega") ||
+      norm.includes("contraentrega") ||
+      norm.includes("adelant") ||
+      norm.includes("anticipo") ||
+      norm.includes("pagar")
+    ) {
+      intent = "generate_checkout";
+      if (!activeCartId) {
+        if (lastHandle) {
+          const found = await findProductOrVariant(container, lastHandle);
+          if (found) {
+            const cart = await createAndPopulateCart(container, [
+              { variant_id: found.variant.id, quantity: 1 },
+            ]);
+            activeCartId = String(cart.id);
+          }
+        }
+      }
+      if (activeCartId) {
+        const cod = features.payment_options.cash_on_delivery;
+        const bold = features.payment_options.bold;
+        const wantsAdvance =
+          norm.includes("anticipo") ||
+          norm.includes("adelant") ||
+          norm.includes("abono") ||
+          /\d{1,2}\s*%/.test(norm);
+        const wantsCodFull =
+          (norm.includes("contra entrega") ||
+            norm.includes("contraentrega") ||
+            norm.includes("al recibir") ||
+            norm.includes("100%")) &&
+          !wantsAdvance;
+        const wantsBold = norm.includes("bold") || norm.includes("pse") || norm.includes("nequi");
+
+        if ((wantsCodFull || wantsAdvance) && !cod.enabled) {
+          replyText =
+            "El Pago Contra Entrega fue desactivado en el Panel Administrativo. Actualmente solo está disponible el pago completo desde el checkout.";
+        } else if (wantsCodFull && !cod.allow_full) {
+          replyText = `La modalidad de pagar 100% al recibir no está habilitada ahora mismo; el Panel Admin exige adelantar el ${cod.advance_percent}% del pedido. Escribe "confirmar pedido adelantando el ${cod.advance_percent}%" para continuar.`;
+        } else if (wantsAdvance && !cod.allow_advance) {
+          replyText =
+            "La opción de adelantar un porcentaje no está habilitada ahora mismo en el Panel Administrativo. Puedes elegir pago 100% contra entrega o pago completo.";
+        } else {
+          const paymentMode: "prepaid" | "cod_full" | "cod_advance" = wantsAdvance
+            ? "cod_advance"
+            : wantsCodFull
+              ? "cod_full"
+              : "prepaid";
+          const useBoldLink =
+            bold.enabled &&
+            bold.ready &&
+            (wantsBold || paymentMode === "cod_advance");
+
+          const completeNow =
+            !useBoldLink &&
+            (norm.includes("generar pedido") ||
+              norm.includes("confirmar pedido") ||
+              norm.includes("pedido de prueba") ||
+              paymentMode !== "prepaid");
+
+          const gatewayLabel = useBoldLink
+            ? "bold"
+            : paymentMode === "cod_full"
+              ? "contra_entrega_100"
+              : paymentMode === "cod_advance"
+                ? "contra_entrega_anticipo_demo"
+                : "pp_system_default";
+
+          const result = await prepareCheckoutForCart(container, {
+            cartId: activeCartId,
+            firstName: params.customerName || "Cliente",
+            lastName: "WhatsApp Demo",
+            phone: params.customerPhone || "+57 300 000 0000",
+            email: "whatsapp.demo@aurajewelry.co",
+            completeOrder: completeNow,
+            paymentMode,
+            advancePercent: cod.advance_percent,
+            gatewayUsed: gatewayLabel,
+          });
+          cartSnapshot = result.cart;
+          checkoutUrl = result.checkout_url;
+          orderSnapshot = result.order;
+
+          if (useBoldLink) {
+            try {
+              const linkRes = await createBoldPaymentLinkForCart(
+                container,
+                activeCartId,
+                paymentMode === "cod_advance"
+                  ? `Anticipo ${cod.advance_percent}% WhatsApp Aura Jewelry`
+                  : undefined,
+                {
+                  paymentMode: paymentMode === "cod_advance" ? "cod_advance" : "prepaid",
+                  advancePercent: cod.advance_percent,
+                }
+              );
+              boldPaymentUrl = String(linkRes.url || linkRes.payment_link || "");
+              replyText = `Generé tu Link de Pago en Bold por ${formatCop(linkRes.amount_cop)} COP${paymentMode === "cod_advance" ? ` (anticipo del ${cod.advance_percent}%; saldo contra entrega: ${formatCop(linkRes.payment_plan.collect_on_delivery_cop)} COP)` : ""}: ${boldPaymentUrl || checkoutUrl}`;
+            } catch (err) {
+              replyText = `Tu carrito quedó listo en ${checkoutUrl}, pero Bold respondió un error al crear el enlace: ${err instanceof Error ? err.message : "Verifica tu API key de Bold en /admin."}`;
+            }
+          } else if (result.order) {
+            lastOrderId = String(result.order.id);
+            const plan = result.payment_plan;
+            const planText =
+              plan?.payment_mode === "cod_full"
+                ? `Modalidad: Contra Entrega 100% (pagas $ 0 hoy y ${formatCop(plan.collect_on_delivery_cop)} al recibir).`
+                : plan?.payment_mode === "cod_advance"
+                  ? `Modalidad: Contra Entrega con anticipo del ${plan.advance_percent}% (pagado hoy en demo: ${formatCop(plan.paid_now_cop)}; saldo al recibir: ${formatCop(plan.collect_on_delivery_cop)}).`
+                  : `Proveedor simulado (pp_system_default).`;
+            replyText = `Listo, generé tu pedido #${result.order.display_id} por ${formatCop(Number(result.order.total || 0))} COP. ${planText} Puedes consultar el estado escribiendo "estado de mi pedido #${result.order.display_id}".`;
+            await createCommercialLead(container, {
+              name: params.customerName || "Cliente WhatsApp Demo",
+              phone: params.customerPhone,
+              interest: `Pedido demo #${result.order.display_id} (${paymentMode})`,
+              source: "whatsapp_simulator",
+              cart_id: activeCartId,
+            });
+            activeCartId = null;
+          } else {
+            replyText = `Preparé tu enlace de checkout de prueba en Aura Jewelry: ${checkoutUrl}. También puedo confirmar el pedido de prueba directamente desde aquí si me escribes "generar pedido de prueba".`;
+          }
+        }
+      } else {
+        replyText =
+          "Tu carrito de demostración está vacío todavía. Dime qué pulsera, collar o pendientes quieres agregar y lo preparamos.";
+      }
+    }
+    // 3. Agregar productos al carrito (soporta agregar 2 productos en un mismo mensaje)
+    else if (
+      norm.includes("agregar") ||
+      norm.includes("anadir") ||
+      norm.includes("añadir") ||
+      norm.includes("sumar") ||
+      norm.includes("quiero comprar") ||
+      norm.includes("llev") ||
+      norm.includes("al carrito")
+    ) {
+      intent = "add_to_cart";
+      const segments = msg.split(/\s+y\s+|,/i).map((s) => s.trim()).filter(Boolean);
+      const matchedItems: { product: RichProduct; variant: RichVariant }[] = [];
+
+      for (const seg of segments) {
+        const segNorm = normalizeText(seg);
+        let best: RichProduct | undefined;
+        let bestScore = 0;
+        for (const p of catalog) {
+          const pTokens = normalizeText(p.title).split(/\s+/).filter((t) => t.length >= 3);
+          let score = 0;
+          for (const t of pTokens) {
+            if (segNorm.includes(t)) score += 2;
+          }
+          if (segNorm.includes(normalizeText(p.category.slice(0, -1)))) score += 1;
+          if (score > bestScore) {
+            bestScore = score;
+            best = p;
+          }
+        }
+        if (best && bestScore >= 2) {
+          const variantPref = ["azul", "negro", "dorado", "plateado", "purpura"].find((c) =>
+            segNorm.includes(c)
+          );
+          const found = await findProductOrVariant(container, best.id, variantPref);
+          if (found) matchedItems.push(found);
+        }
+      }
+
+      if (!matchedItems.length && (norm.includes("dos productos") || norm.includes("2 productos"))) {
+        const firstTwo = catalog.filter((p) => p.total_inventory > 0).slice(0, 2);
+        for (const p of firstTwo) {
+          matchedItems.push({ product: p, variant: p.variants[0] });
+        }
+      }
+
+      if (!matchedItems.length && lastHandle) {
+        const variantPref = ["azul", "negro", "dorado", "plateado", "purpura"].find((c) =>
+          norm.includes(c)
+        );
+        const found = await findProductOrVariant(container, lastHandle, variantPref);
         if (found) matchedItems.push(found);
       }
-    }
 
-    // Si pide "agregar dos productos" genéricamente sin nombrarlos
-    if (!matchedItems.length && (norm.includes("dos productos") || norm.includes("2 productos"))) {
-      const firstTwo = catalog.filter((p) => p.total_inventory > 0).slice(0, 2);
-      for (const p of firstTwo) {
-        matchedItems.push({ product: p, variant: p.variants[0] });
+      if (matchedItems.length) {
+        const itemsInput = matchedItems.map((m) => ({
+          variant_id: m.variant.id,
+          quantity: 1,
+        }));
+        cartSnapshot = activeCartId
+          ? await addItemsToCart(container, activeCartId, itemsInput)
+          : await createAndPopulateCart(container, itemsInput);
+        activeCartId = String(cartSnapshot!.id);
+        lastHandle = matchedItems[0].product.handle;
+        productsShown = matchedItems.map((m) => m.product);
+        const upsellMeta = await getCartUpsellWithMeta(container, activeCartId);
+        const firstUpsell = upsellMeta.recommendations[0];
+        const upsellHint = firstUpsell
+          ? `\nSugerencia para combinar (upsell ${upsellMeta.mode_used === "manual" ? "curado en Admin" : "automático"}): ${firstUpsell.product.title} por ${formatCop(firstUpsell.product.min_price_cop)} COP (${firstUpsell.reason}).`
+          : "";
+        const summaryLines = matchedItems.map(
+          (m) =>
+            `- ${m.product.title} (${m.variant.title}, SKU ${m.variant.sku}): ${formatCop(m.variant.price_cop)}`
+        );
+        replyText = `Agregué ${matchedItems.length === 1 ? "esta pieza" : "estas piezas"} a tu carrito de prueba:\n${summaryLines.join("\n")}\nTotal parcial: ${formatCop(Number(cartSnapshot?.subtotal || 0))} COP.${upsellHint}\n¿Deseas agregar otra joya, aplicar un cupón o generar el pedido?`;
+      } else {
+        const sample = catalog.slice(0, 3);
+        productsShown = sample;
+        replyText = `Indícame el nombre exacto de la joya que deseas agregar al carrito. Por ejemplo: "${sample[0]?.title}" o "${sample[1]?.title}".`;
       }
     }
+    // 3b. Consultar promociones activas o aplicar cupón desde WhatsApp
+    else if (
+      norm.includes("cupon") ||
+      norm.includes("codigo") ||
+      norm.includes("promo") ||
+      norm.includes("descuento") ||
+      (norm.includes("aplicar") && activeCartId)
+    ) {
+      intent = "apply_promotion";
+      const promos = features.active_promotions;
+      const explicitAskList =
+        norm.includes("que promo") ||
+        norm.includes("cuales promo") ||
+        norm.includes("tienen promo") ||
+        norm.includes("tienen descuento") ||
+        norm.includes("que cupon") ||
+        !activeCartId;
 
-    // Fallback al último producto conversado si solo dice "agrégalo" / "quiero la azul"
-    if (!matchedItems.length && lastHandle) {
-      const variantPref = ["azul", "negro", "dorado", "plateado", "purpura"].find((c) =>
-        norm.includes(c)
-      );
-      const found = await findProductOrVariant(container, lastHandle, variantPref);
-      if (found) matchedItems.push(found);
-    }
-
-    if (matchedItems.length) {
-      const itemsInput = matchedItems.map((m) => ({
-        variant_id: m.variant.id,
-        quantity: 1,
-      }));
-      cartSnapshot = activeCartId
-        ? await addItemsToCart(container, activeCartId, itemsInput)
-        : await createAndPopulateCart(container, itemsInput);
-      activeCartId = String(cartSnapshot!.id);
-      lastHandle = matchedItems[0].product.handle;
-      productsShown = matchedItems.map((m) => m.product);
-      const upsells = await getCartUpsellRecommendations(container, activeCartId);
-      const upsellHint = upsells[0]
-        ? `\nSugerencia para combinar (upsell): ${upsells[0].product.title} por ${formatCop(upsells[0].product.min_price_cop)} COP (${upsells[0].reason}).`
-        : "";
-      const summaryLines = matchedItems.map(
-        (m) =>
-          `- ${m.product.title} (${m.variant.title}, SKU ${m.variant.sku}): ${formatCop(m.variant.price_cop)}`
-      );
-      replyText = `Agregué ${matchedItems.length === 1 ? "esta pieza" : "estas piezas"} a tu carrito de prueba:\n${summaryLines.join("\n")}\nTotal parcial: ${formatCop(Number(cartSnapshot?.subtotal || 0))} COP.${upsellHint}\n¿Deseas agregar otra joya, aplicar un cupón o generar el pedido de prueba?`;
-    } else {
-      const sample = catalog.slice(0, 3);
-      productsShown = sample;
-      replyText = `Indícame el nombre exacto de la joya que deseas agregar al carrito. Por ejemplo: "${sample[0]?.title}" o "${sample[1]?.title}".`;
-    }
-  }
-  // 3b. Aplicar cupón o promoción en carrito desde WhatsApp
-  else if (
-    norm.includes("cupon") ||
-    norm.includes("codigo") ||
-    norm.includes("promo") ||
-    (norm.includes("aplicar") && activeCartId)
-  ) {
-    intent = "apply_promotion";
-    if (!activeCartId) {
-      replyText =
-        "Primero agrega al menos una joya a tu carrito para poder aplicar un código promocional.";
-    } else {
       const codeMatch = msg.match(/\b([A-Z0-9]{4,16})\b/);
-      const promos = await listDemoPromotions(container);
-      const candidate =
-        (codeMatch && codeMatch[1]) ||
-        promos.find((p) => p.status === "active")?.code;
-      if (!candidate) {
-        replyText =
-          "No encontré promociones activas en este momento. Puedes crear un cupón desde el Panel Admin.";
-      } else {
-        try {
-          cartSnapshot = await applyOrRemoveCartPromotion(
-            container,
-            activeCartId,
-            candidate,
-            "add"
-          );
-          const discountCop = Number(cartSnapshot?.discount_total || 0);
-          replyText = `Apliqué el código promocional ${candidate.toUpperCase()} a tu carrito. Descuento aplicado: ${formatCop(discountCop)} COP. Nuevo total: ${formatCop(Number(cartSnapshot?.total || 0))} COP.`;
-        } catch (err) {
+      if (explicitAskList && !codeMatch) {
+        if (!promos.length) {
           replyText =
-            err instanceof Error
-              ? `No pude aplicar el código ${candidate}: ${err.message}`
-              : `El código ${candidate} no es válido o está inactivo.`;
+            "En este momento no hay cupones promocionales activos en el Panel Administrativo.";
+        } else {
+          const listTxt = promos
+            .map(
+              (p) =>
+                `- Código ${p.code}: ${p.discount_type === "percentage" ? `${p.value}% de descuento` : `${formatCop(p.value)} COP de descuento`}${p.title ? ` (${p.title})` : ""}`
+            )
+            .join("\n");
+          replyText = `Promociones activas hoy desde el Panel Admin:\n${listTxt}\n${activeCartId ? 'Escribe "aplicar cupón CODIGO" para aplicarlo a tu carrito.' : "Agrega una joya al carrito y te aplico el cupón que prefieras."}`;
+        }
+      } else if (!activeCartId) {
+        replyText =
+          "Primero agrega al menos una joya a tu carrito para poder aplicar un código promocional.";
+      } else {
+        const candidate = (codeMatch && codeMatch[1]) || promos[0]?.code;
+        if (!candidate) {
+          replyText =
+            "No encontré promociones activas en este momento. Puedes crear un cupón desde el Panel Admin.";
+        } else {
+          try {
+            cartSnapshot = await applyOrRemoveCartPromotion(
+              container,
+              activeCartId,
+              candidate,
+              "add"
+            );
+            const discountCop = Number(cartSnapshot?.discount_total || 0);
+            replyText = `Apliqué el código promocional ${candidate.toUpperCase()} a tu carrito. Descuento aplicado: ${formatCop(discountCop)} COP. Nuevo total: ${formatCop(Number(cartSnapshot?.total || 0))} COP.`;
+          } catch (err) {
+            replyText =
+              err instanceof Error
+                ? `No pude aplicar el código ${candidate}: ${err.message}`
+                : `El código ${candidate} no es válido o está inactivo.`;
+          }
         }
       }
     }
-  }
-  // 4. Solicitar fotografías
-  else if (
-    norm.includes("foto") ||
-    norm.includes("imagen") ||
-    norm.includes("imagenes") ||
-    norm.includes("verla") ||
-    norm.includes("como luce")
-  ) {
-    intent = "get_photos";
-    // Priorizar producto nombrado explícitamente sobre el último contexto de conversación
-    let explicitTarget: RichProduct | undefined;
-    let bestPhotoScore = 0;
-    for (const p of catalog) {
-      const tokens = normalizeText(p.title)
-        .split(/\s+/)
-        .filter((w) => w.length >= 2 && w !== "de" && w !== "en" && w !== "con");
-      let score = 0;
-      for (const t of tokens) {
-        if (norm.includes(t)) score += t.length >= 4 ? 2 : 1;
+    // 4. Solicitar fotografías
+    else if (
+      norm.includes("foto") ||
+      norm.includes("imagen") ||
+      norm.includes("imagenes") ||
+      norm.includes("verla") ||
+      norm.includes("como luce")
+    ) {
+      intent = "get_photos";
+      let explicitTarget: RichProduct | undefined;
+      let bestPhotoScore = 0;
+      for (const p of catalog) {
+        const tokens = normalizeText(p.title)
+          .split(/\s+/)
+          .filter((w) => w.length >= 2 && w !== "de" && w !== "en" && w !== "con");
+        let score = 0;
+        for (const t of tokens) {
+          if (norm.includes(t)) score += t.length >= 4 ? 2 : 1;
+        }
+        if (score > bestPhotoScore) {
+          bestPhotoScore = score;
+          explicitTarget = p;
+        }
       }
-      if (score > bestPhotoScore) {
-        bestPhotoScore = score;
-        explicitTarget = p;
+
+      const target =
+        bestPhotoScore >= 3 && explicitTarget
+          ? explicitTarget
+          : lastHandle
+            ? catalog.find((p) => p.handle === lastHandle)
+            : explicitTarget;
+      const chosen = target || catalog[0];
+      if (chosen) {
+        lastHandle = chosen.handle;
+        productsShown = [chosen];
+        attachments = chosen.images.map((url, idx) => ({
+          title: chosen.title,
+          url,
+          caption: idx === 0 ? "Vista de catálogo" : idx === 1 ? "Vista lifestyle" : "Vista de detalle",
+        }));
+        replyText = `Aquí tienes las fotografías disponibles de ${chosen.title} (${chosen.material}): vista de catálogo, uso real y detalle.`;
       }
     }
-
-    const target =
-      bestPhotoScore >= 3 && explicitTarget
-        ? explicitTarget
-        : lastHandle
-          ? catalog.find((p) => p.handle === lastHandle)
-          : explicitTarget;
-    const chosen = target || catalog[0];
-    if (chosen) {
-      lastHandle = chosen.handle;
-      productsShown = [chosen];
-      attachments = chosen.images.map((url, idx) => ({
-        title: chosen.title,
-        url,
-        caption: idx === 0 ? "Vista de catálogo" : idx === 1 ? "Vista lifestyle" : "Vista de detalle",
-      }));
-      replyText = `Aquí tienes las fotografías disponibles de ${chosen.title} (${chosen.material}): vista de catálogo, uso real y detalle.`;
-    }
-  }
-  // 5. Seleccionar variante o consultar disponibilidad/precio de un producto específico
-  else if (
-    norm.includes("disponib") ||
-    norm.includes("stock") ||
-    norm.includes("inventario") ||
-    norm.includes("variante") ||
-    norm.includes("color") ||
-    norm.includes("precio") ||
-    norm.includes("cuesta") ||
-    norm.includes("vale")
-  ) {
-    intent = "check_price_and_inventory";
-    // Buscar si menciona un producto o categoría
-    let matched = catalog.filter((p) => {
-      const words = normalizeText(p.title).split(/\s+/).filter((w) => w.length >= 4);
-      return words.some((w) => norm.includes(w));
-    });
-    if (!matched.length && lastHandle) {
-      const prev = catalog.find((p) => p.handle === lastHandle);
-      if (prev) matched = [prev];
-    }
-    if (!matched.length) {
-      matched = catalog.slice(0, 4);
-    }
-    productsShown = matched.slice(0, 4);
-    lastHandle = productsShown[0]?.handle || lastHandle;
-    const lines = productsShown.map((p) => {
-      const vText = p.variants
-        .map(
-          (v) =>
-            `${v.title}: ${formatCop(v.price_cop)}${v.compare_at_price_cop ? ` (antes ${formatCop(v.compare_at_price_cop)})` : ""} | ${v.inventory_qty} disp. (demo)`
-        )
-        .join(" ; ");
-      return `- ${p.title}: ${vText}`;
-    });
-    replyText = `Consulta en tiempo real del inventario y precios de demostración en COP:\n${lines.join("\n")}\nSi quieres apartar alguna variante, dime cuál deseas agregar al carrito.`;
-  }
-  // 6. Recomendación por presupuesto ("menos de 150 mil", "presupuesto 200000")
-  else if (
-    norm.includes("presupuesto") ||
-    norm.includes("menos de") ||
-    norm.includes("hasta") ||
-    norm.includes("econom") ||
-    norm.includes("barat")
-  ) {
-    intent = "recommend_by_budget";
-    const numMatch = msg.replace(/\./g, "").match(/(\d{2,3})\s*(mil|k)?/i);
-    let maxCop = 180000;
-    if (numMatch) {
-      const rawNum = Number(numMatch[1]);
-      maxCop = rawNum < 1000 ? rawNum * 1000 : rawNum;
-    }
-    const matches = await getRichCatalog(container, {
-      maxPriceCop: maxCop,
-      onlyInStock: true,
-    });
-    productsShown = matches.slice(0, 4);
-    if (productsShown.length) {
-      lastHandle = productsShown[0].handle;
-      const lines = productsShown.map(
-        (p) => `- ${p.title} (${p.category}): ${formatCop(p.min_price_cop)}`
-      );
-      replyText = `Dentro de tu presupuesto de hasta ${formatCop(maxCop)} COP te recomiendo estas opciones disponibles:\n${lines.join("\n")}`;
-    } else {
-      replyText = `No encontré piezas por debajo de ${formatCop(maxCop)} COP. Nuestras piezas inician en ${formatCop(Math.min(...catalog.map((c) => c.min_price_cop)))} COP.`;
-    }
-  }
-  // 7. Búsqueda por categoría o palabra clave ("pulsera", "collar", "pendientes", "aretes", "comprar collar")
-  else {
-    let categoryFilter: string | undefined;
-    if (norm.includes("pulsera") || norm.includes("brazalete")) categoryFilter = "pulseras";
-    else if (norm.includes("collar") || norm.includes("gargantilla") || norm.includes("choker"))
-      categoryFilter = "collares";
-    else if (norm.includes("pendiente") || norm.includes("arete")) categoryFilter = "pendientes";
-
-    const filtered = await getRichCatalog(container, {
-      category: categoryFilter,
-    });
-    const specificMatches = filtered.filter((p) => {
-      const tokens = normalizeText(p.title).split(/\s+/).filter((t) => t.length >= 4);
-      return tokens.some((t) => norm.includes(t));
-    });
-
-    productsShown = (specificMatches.length ? specificMatches : filtered).slice(0, 4);
-    if (productsShown.length) {
-      lastHandle = productsShown[0].handle;
-      attachments = productsShown.slice(0, 2).map((p) => ({
-        title: p.title,
-        url: p.thumbnail,
-        caption: `${formatCop(p.min_price_cop)} COP`,
-      }));
-      const lines = productsShown.map((p) => {
-        const varNames = p.variants.map((v) => v.title).join(", ");
-        return `- ${p.title} (${varNames}): ${formatCop(p.min_price_cop)} COP | ${p.total_inventory} uds. (demo)`;
+    // 5. Seleccionar variante o consultar disponibilidad/precio de un producto específico
+    else if (
+      norm.includes("disponib") ||
+      norm.includes("stock") ||
+      norm.includes("inventario") ||
+      norm.includes("variante") ||
+      norm.includes("color") ||
+      norm.includes("precio") ||
+      norm.includes("cuesta") ||
+      norm.includes("vale")
+    ) {
+      intent = "check_price_and_inventory";
+      let matched = catalog.filter((p) => {
+        const words = normalizeText(p.title).split(/\s+/).filter((w) => w.length >= 4);
+        return words.some((w) => norm.includes(w));
       });
-      replyText = `Estas son las opciones que tengo en Aura Jewelry:\n${lines.join("\n")}\nPuedes pedir fotos de cualquiera, elegir variante o escribir "agregar [nombre]" para llevarlo al carrito.`;
-    } else {
-      replyText =
-        "Hola, soy el asesor comercial de demostración de Aura Jewelry. Puedo mostrarte pulseras, collares o pendientes en COP, enviar fotos, verificar inventario y crear un pedido de prueba. ¿Qué pieza buscas hoy?";
+      if (!matched.length && lastHandle) {
+        const prev = catalog.find((p) => p.handle === lastHandle);
+        if (prev) matched = [prev];
+      }
+      if (!matched.length) {
+        matched = catalog.slice(0, 4);
+      }
+      productsShown = matched.slice(0, 4);
+      lastHandle = productsShown[0]?.handle || lastHandle;
+      const lines = productsShown.map((p) => {
+        const vText = p.variants
+          .map(
+            (v) =>
+              `${v.title}: ${formatCop(v.price_cop)}${v.compare_at_price_cop ? ` (antes ${formatCop(v.compare_at_price_cop)})` : ""} | ${v.inventory_qty} disp. (demo)`
+          )
+          .join(" ; ");
+        return `- ${p.title}: ${vText}`;
+      });
+      replyText = `Consulta en tiempo real del inventario y precios de demostración en COP:\n${lines.join("\n")}\nSi quieres apartar alguna variante, dime cuál deseas agregar al carrito.`;
+    }
+    // 6. Recomendación por presupuesto
+    else if (
+      norm.includes("presupuesto") ||
+      norm.includes("menos de") ||
+      norm.includes("hasta") ||
+      norm.includes("econom") ||
+      norm.includes("barat")
+    ) {
+      intent = "recommend_by_budget";
+      const numMatch = msg.replace(/\./g, "").match(/(\d{2,3})\s*(mil|k)?/i);
+      let maxCop = 180000;
+      if (numMatch) {
+        const rawNum = Number(numMatch[1]);
+        maxCop = rawNum < 1000 ? rawNum * 1000 : rawNum;
+      }
+      const matches = await getRichCatalog(container, {
+        maxPriceCop: maxCop,
+        onlyInStock: true,
+      });
+      productsShown = matches.slice(0, 4);
+      if (productsShown.length) {
+        lastHandle = productsShown[0].handle;
+        const lines = productsShown.map(
+          (p) => `- ${p.title} (${p.category}): ${formatCop(p.min_price_cop)}`
+        );
+        replyText = `Dentro de tu presupuesto de hasta ${formatCop(maxCop)} COP te recomiendo estas opciones disponibles:\n${lines.join("\n")}`;
+      } else {
+        replyText = `No encontré piezas por debajo de ${formatCop(maxCop)} COP. Nuestras piezas inician en ${formatCop(Math.min(...catalog.map((c) => c.min_price_cop)))} COP.`;
+      }
+    }
+    // 7. Búsqueda por categoría o palabra clave
+    else {
+      let categoryFilter: string | undefined;
+      if (norm.includes("pulsera") || norm.includes("brazalete")) categoryFilter = "pulseras";
+      else if (norm.includes("collar") || norm.includes("gargantilla") || norm.includes("choker"))
+        categoryFilter = "collares";
+      else if (norm.includes("pendiente") || norm.includes("arete")) categoryFilter = "pendientes";
+
+      const filtered = await getRichCatalog(container, {
+        category: categoryFilter,
+      });
+      const specificMatches = filtered.filter((p) => {
+        const tokens = normalizeText(p.title).split(/\s+/).filter((t) => t.length >= 4);
+        return tokens.some((t) => norm.includes(t));
+      });
+
+      productsShown = (specificMatches.length ? specificMatches : filtered).slice(0, 4);
+      if (productsShown.length) {
+        lastHandle = productsShown[0].handle;
+        attachments = productsShown.slice(0, 2).map((p) => ({
+          title: p.title,
+          url: p.thumbnail,
+          caption: `${formatCop(p.min_price_cop)} COP`,
+        }));
+        const lines = productsShown.map((p) => {
+          const varNames = p.variants.map((v) => v.title).join(", ");
+          return `- ${p.title} (${varNames}): ${formatCop(p.min_price_cop)} COP | ${p.total_inventory} uds. (demo)`;
+        });
+        replyText = `Estas son las opciones que tengo en Aura Jewelry:\n${lines.join("\n")}\nPuedes pedir fotos de cualquiera, consultar pagos contra entrega o escribir "agregar [nombre]" para llevarlo al carrito.`;
+      } else {
+        replyText =
+          "Hola, soy el asesor comercial de demostración de Aura Jewelry. Puedo mostrarte pulseras, collares o pendientes en COP, enviar fotos, consultar pagos contra entrega y crear un pedido. ¿Qué pieza buscas hoy?";
+      }
     }
   }
 
@@ -1664,7 +1822,7 @@ export async function processWhatsAppMessage(
     orderId: lastOrderId,
     payload: {
       products_count: productsShown.length,
-      checkout_url: checkoutUrl,
+      checkout_url: boldPaymentUrl || checkoutUrl,
     },
   });
 
@@ -1677,7 +1835,8 @@ export async function processWhatsAppMessage(
     attachments,
     cart: cartSnapshot,
     order: orderSnapshot,
-    checkout_url: checkoutUrl,
+    checkout_url: boldPaymentUrl || checkoutUrl,
+    synced_features: features,
   };
 }
 
@@ -2726,6 +2885,79 @@ export async function createBoldPaymentLinkForCart(
     payment_link: linkPayload.payment_link || null,
     url: linkPayload.url || linkPayload.payment_link_url || null,
     raw: data,
+  };
+}
+
+export async function getLiveAgentFeaturesSummary(container: MedusaContainer) {
+  const [paySettings, promos, upsellData, catalog] = await Promise.all([
+    getPaymentSettingsMasked(container),
+    listDemoPromotions(container),
+    listUpsellRules(container),
+    getRichCatalog(container),
+  ]);
+
+  const activePromos = promos.filter((p) => p.status === "active");
+  const manualUpsellCategories = upsellData.rules
+    .filter((r) => r.mode === "manual")
+    .map((r) => r.category_name);
+
+  const paymentSummaryLines: string[] = [];
+  if (paySettings.cod_enabled) {
+    const subs: string[] = [];
+    if (paySettings.cod_allow_full) subs.push("100% contra entrega");
+    if (paySettings.cod_allow_advance) {
+      subs.push(`anticipo ${paySettings.cod_advance_percent}% y saldo contra entrega`);
+    }
+    paymentSummaryLines.push(`Contra Entrega activo (${subs.join(" o ")})`);
+  } else {
+    paymentSummaryLines.push("Contra Entrega desactivado");
+  }
+  if (paySettings.active_provider === "bold" && paySettings.has_api_key) {
+    paymentSummaryLines.push(
+      `Bold Colombia activo (${paySettings.bold_environment}: ${paySettings.bold_payment_methods.join(", ")})`
+    );
+  } else {
+    paymentSummaryLines.push("Checkout simulado pp_system_default activo");
+  }
+
+  const letySystemPrompt = [
+    `Eres el asesor comercial de Aura Jewelry Colombia.`,
+    `Catálogo vivo: ${catalog.length} piezas publicadas en pesos colombianos (COP).`,
+    `Pagos habilitados ahora mismo: ${paymentSummaryLines.join(" | ")}.`,
+    activePromos.length
+      ? `Cupones activos hoy: ${activePromos.map((p) => `${p.code} (${p.discount_type === "percentage" ? `${p.value}%` : formatCop(p.value)})`).join(", ")}.`
+      : `Sin cupones activos en este momento.`,
+    manualUpsellCategories.length
+      ? `Upsell con curaduría manual activa en: ${manualUpsellCategories.join(", ")}. Consulta get_cart_upsell al armar carrito.`
+      : `Upsell automático activo por categoría. Consulta get_cart_upsell al armar carrito.`,
+  ].join("\n");
+
+  return {
+    synced_at: new Date().toISOString(),
+    catalog_count: catalog.length,
+    payment_options: {
+      simulated_demo_enabled: true,
+      bold: {
+        enabled: paySettings.active_provider === "bold",
+        ready: paySettings.has_api_key,
+        environment: paySettings.bold_environment,
+        payment_methods: paySettings.bold_payment_methods,
+      },
+      cash_on_delivery: {
+        enabled: paySettings.cod_enabled,
+        allow_full: paySettings.cod_allow_full,
+        allow_advance: paySettings.cod_allow_advance,
+        advance_percent: paySettings.cod_advance_percent,
+      },
+    },
+    active_promotions: activePromos,
+    upsell_rules: upsellData.rules.map((r) => ({
+      category_handle: r.category_handle,
+      category_name: r.category_name,
+      mode: r.mode,
+      selected_count: r.selected_product_ids.length,
+    })),
+    lety_system_prompt: letySystemPrompt,
   };
 }
 
