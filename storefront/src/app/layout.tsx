@@ -20,6 +20,15 @@ export const metadata: Metadata = {
   title: "Aura Jewelry | Joyería y Accesorios (Demo WhatsApp Commerce AI)",
   description:
     "Catálogo de demostración de joyería contemporánea conectado con Medusa.js, precios en pesos colombianos y asesor comercial conversacional.",
+  icons: {
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon-96x96.png", sizes: "96x96", type: "image/png" },
+      { url: "/favicon.ico", sizes: "any" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+  manifest: "/site.webmanifest",
 };
 
 export default function RootLayout({

@@ -40,8 +40,8 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
 
       {/* Navegación principal */}
       <header className="sticky top-0 z-30 bg-ivory border-b border-sandBorder">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={openMobileMenu}
@@ -53,15 +53,22 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
 
             <Link
               href="/"
-              className="font-serif text-2xl sm:text-3xl tracking-tight font-semibold text-ink whitespace-nowrap"
+              className="inline-flex items-center gap-2 font-serif text-xl sm:text-2xl tracking-tight font-semibold text-ink whitespace-nowrap"
             >
-              Aura Jewelry
+              <img
+                src="/favicon.svg"
+                alt=""
+                width={28}
+                height={28}
+                className="w-7 h-7 rounded-md shrink-0"
+              />
+              <span>Aura Jewelry</span>
             </Link>
           </div>
 
           <nav
             aria-label="Navegación principal"
-            className="hidden md:flex items-center gap-1 lg:gap-2"
+            className="hidden md:flex items-center gap-0.5 lg:gap-1"
           >
             {NAV_LINKS.map((item) => {
               const active =
@@ -72,7 +79,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`px-3 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
+                  className={`px-2.5 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
                     active
                       ? "bg-ink text-ivory"
                       : "text-inkMuted hover:text-ink hover:bg-sand"
