@@ -326,3 +326,80 @@ export async function sendAbandonedHeartbeat(params: {
   });
 }
 
+export type BoldPaymentSettingsMasked = {
+  active_provider: "pp_system_default" | "bold";
+  bold_environment: "sandbox" | "production";
+  has_api_key: boolean;
+  api_key_masked: string | null;
+  has_webhook_secret: boolean;
+  bold_payment_methods: string[];
+  bold_callback_url: string;
+  webhook_endpoint: string;
+  webhook_events: {
+    id: number;
+    event_id: string | null;
+    event_type: string | null;
+    subject: string | null;
+    cart_id: string | null;
+    created_at: string;
+  }[];
+};
+
+export type StorePaymentConfig = {
+  ok: boolean;
+  active_provider: "pp_system_default" | "bold";
+  bold_ready: boolean;
+  bold_environment: "sandbox" | "production";
+  bold_payment_methods: string[];
+};
+
+export async function fetchStorePaymentConfig(): Promise<StorePaymentConfig> {
+  const res = await fetch(`${MEDUSA_BACKEND_URL}/store/payment-config`, {
+    headers: {
+      "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      active_provider: "pp_system_default",
+      bold_ready: false,
+      bold_environment: "sandbox",
+      bold_payment_methods: ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"],
+    };
+  }
+  return res.json();
+}
+
+export async function createBoldPaymentLink(params: {
+  cartId: string;
+  description?: string;
+}): Promise<{
+  ok: boolean;
+  cart_id: string;
+  amount_cop: number;
+  payment_link: string | null;
+  url: string | null;
+  raw?: unknown;
+}> {
+  const res = await fetch(`${MEDUSA_BACKEND_URL}/store/bold-link`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+    },
+    body: JSON.stringify({
+      cart_id: params.cartId,
+      description: params.description,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(
+      data.message || "No fue posible generar el enlace de pago en Bold."
+    );
+  }
+  return data;
+}
+

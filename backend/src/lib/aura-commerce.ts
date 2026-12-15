@@ -157,6 +157,31 @@ export async function ensureDemoTables(container: MedusaContainer): Promise<void
     );
   `);
 
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_payment_settings (
+      id TEXT PRIMARY KEY,
+      active_provider TEXT NOT NULL DEFAULT 'pp_system_default',
+      bold_environment TEXT NOT NULL DEFAULT 'sandbox',
+      bold_api_key TEXT,
+      bold_webhook_secret TEXT,
+      bold_payment_methods JSONB NOT NULL DEFAULT '["CREDIT_CARD","PSE","NEQUI","BOTON_BANCOLOMBIA"]'::jsonb,
+      bold_callback_url TEXT,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
+  await pg.raw(`
+    CREATE TABLE IF NOT EXISTS aura_bold_webhooks (
+      id SERIAL PRIMARY KEY,
+      event_id TEXT,
+      event_type TEXT,
+      subject TEXT,
+      cart_id TEXT,
+      payload JSONB DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
   tablesReady = true;
 }
 
@@ -1857,5 +1882,358 @@ export async function recoverAbandonedCart(
     promo_code: cleanPromo || null,
     recovery_url: recoveryUrl,
     whatsapp_message: message,
+  };
+}
+
+
+export type BoldPaymentSettingsMasked = {
+  active_provider: "pp_system_default" | "bold";
+  bold_environment: "sandbox" | "production";
+  has_api_key: boolean;
+  api_key_masked: string | null;
+  has_webhook_secret: boolean;
+  bold_payment_methods: string[];
+  bold_callback_url: string;
+  webhook_endpoint: string;
+  webhook_events: {
+    id: number;
+    event_id: string | null;
+    event_type: string | null;
+    subject: string | null;
+    cart_id: string | null;
+    created_at: string;
+  }[];
+};
+
+type RawPaymentRow = {
+  id: string;
+  active_provider: string;
+  bold_environment: string;
+  bold_api_key: string | null;
+  bold_webhook_secret: string | null;
+  bold_payment_methods: string[] | string | null;
+  bold_callback_url: string | null;
+};
+
+function maskSecret(val?: string | null): string | null {
+  if (!val || !val.trim()) return null;
+  const clean = val.trim();
+  if (clean.length <= 4) return "••••";
+  return `••••${clean.slice(-4)}`;
+}
+
+async function getRawPaymentSettings(
+  container: MedusaContainer
+): Promise<RawPaymentRow> {
+  await ensureDemoTables(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{ rows: RawPaymentRow[] }>;
+  };
+  const res = await pg.raw(
+    `SELECT * FROM aura_payment_settings WHERE id = 'default' LIMIT 1`
+  );
+  if (res.rows[0]) return res.rows[0];
+  return {
+    id: "default",
+    active_provider: "pp_system_default",
+    bold_environment: "sandbox",
+    bold_api_key: process.env.BOLD_API_KEY || null,
+    bold_webhook_secret: process.env.BOLD_WEBHOOK_SECRET || null,
+    bold_payment_methods: ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"],
+    bold_callback_url: "",
+  };
+}
+
+export async function getPaymentSettingsMasked(
+  container: MedusaContainer
+): Promise<BoldPaymentSettingsMasked> {
+  const row = await getRawPaymentSettings(container);
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string) => Promise<{
+      rows: {
+        id: number;
+        event_id: string | null;
+        event_type: string | null;
+        subject: string | null;
+        cart_id: string | null;
+        created_at: string;
+      }[];
+    }>;
+  };
+
+  const eventsRes = await pg.raw(
+    `SELECT id, event_id, event_type, subject, cart_id, created_at
+     FROM aura_bold_webhooks ORDER BY id DESC LIMIT 20`
+  );
+
+  const methods = Array.isArray(row.bold_payment_methods)
+    ? row.bold_payment_methods
+    : typeof row.bold_payment_methods === "string"
+      ? (JSON.parse(row.bold_payment_methods) as string[])
+      : ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"];
+
+  const backendUrl =
+    process.env.MEDUSA_BACKEND_URL || "http://localhost:9000";
+
+  return {
+    active_provider:
+      row.active_provider === "bold" ? "bold" : "pp_system_default",
+    bold_environment:
+      row.bold_environment === "production" ? "production" : "sandbox",
+    has_api_key: Boolean(row.bold_api_key && row.bold_api_key.trim()),
+    api_key_masked: maskSecret(row.bold_api_key),
+    has_webhook_secret: Boolean(
+      row.bold_webhook_secret && row.bold_webhook_secret.trim()
+    ),
+    bold_payment_methods: methods,
+    bold_callback_url: row.bold_callback_url || "",
+    webhook_endpoint: `${backendUrl}/hooks/payment/bold`,
+    webhook_events: eventsRes.rows,
+  };
+}
+
+export async function savePaymentSettings(
+  container: MedusaContainer,
+  input: {
+    active_provider?: "pp_system_default" | "bold";
+    bold_environment?: "sandbox" | "production";
+    bold_api_key?: string;
+    bold_webhook_secret?: string;
+    bold_payment_methods?: string[];
+    bold_callback_url?: string;
+    clear_keys?: boolean;
+  }
+) {
+  const existing = await getRawPaymentSettings(container);
+  const nextKey = input.clear_keys
+    ? null
+    : input.bold_api_key && input.bold_api_key.trim()
+      ? input.bold_api_key.trim()
+      : existing.bold_api_key;
+  const nextSecret = input.clear_keys
+    ? null
+    : input.bold_webhook_secret && input.bold_webhook_secret.trim()
+      ? input.bold_webhook_secret.trim()
+      : existing.bold_webhook_secret;
+
+  const nextProvider =
+    input.active_provider === "bold" ? "bold" : "pp_system_default";
+  const nextEnv =
+    input.bold_environment === "production" ? "production" : "sandbox";
+  const nextMethods =
+    input.bold_payment_methods?.length
+      ? input.bold_payment_methods
+      : Array.isArray(existing.bold_payment_methods)
+        ? existing.bold_payment_methods
+        : ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"];
+  const nextCallback =
+    input.bold_callback_url !== undefined
+      ? input.bold_callback_url.trim()
+      : existing.bold_callback_url || "";
+
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+
+  await pg.raw(
+    `INSERT INTO aura_payment_settings (
+       id, active_provider, bold_environment, bold_api_key, bold_webhook_secret,
+       bold_payment_methods, bold_callback_url, updated_at
+     )
+     VALUES ('default', ?, ?, ?, ?, ?::jsonb, ?, NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       active_provider = EXCLUDED.active_provider,
+       bold_environment = EXCLUDED.bold_environment,
+       bold_api_key = EXCLUDED.bold_api_key,
+       bold_webhook_secret = EXCLUDED.bold_webhook_secret,
+       bold_payment_methods = EXCLUDED.bold_payment_methods,
+       bold_callback_url = EXCLUDED.bold_callback_url,
+       updated_at = NOW()`,
+    [
+      nextProvider,
+      nextEnv,
+      nextKey,
+      nextSecret,
+      JSON.stringify(nextMethods),
+      nextCallback,
+    ]
+  );
+
+  return getPaymentSettingsMasked(container);
+}
+
+export async function testBoldConnection(
+  container: MedusaContainer,
+  overrideApiKey?: string
+) {
+  const existing = await getRawPaymentSettings(container);
+  const apiKey = overrideApiKey?.trim() || existing.bold_api_key?.trim() || "";
+  if (!apiKey) {
+    return {
+      ok: false,
+      status: 400,
+      message:
+        "No hay una Llave de Identidad (x-api-key) de Bold guardada para probar.",
+    };
+  }
+
+  try {
+    const resp = await fetch(
+      "https://integrations.api.bold.co/online/link/v1/payment_methods",
+      {
+        method: "GET",
+        headers: {
+          Authorization: `x-api-key ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+      }
+    );
+    const bodyText = await resp.text();
+    let parsed: unknown = bodyText;
+    try {
+      parsed = JSON.parse(bodyText);
+    } catch {
+      // mantener texto plano si no es JSON
+    }
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      message: resp.ok
+        ? "Conexión verificada con Bold Colombia API."
+        : `Bold API respondió HTTP ${resp.status}. Verifica que la llave de identidad sea válida y activa.`,
+      bold_response: parsed,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      message:
+        err instanceof Error
+          ? `No se pudo contactar integrations.api.bold.co: ${err.message}`
+          : "Error de red al conectar con Bold API.",
+    };
+  }
+}
+
+export async function createBoldPaymentLinkForCart(
+  container: MedusaContainer,
+  cartId: string,
+  customDescription?: string
+) {
+  const existing = await getRawPaymentSettings(container);
+  const apiKey = existing.bold_api_key?.trim();
+  if (!apiKey) {
+    throw new Error(
+      "Bold no tiene una Llave de Identidad (x-api-key) configurada en el Panel Admin."
+    );
+  }
+
+  const cart = await getCartDetails(container, cartId);
+  if (!cart) {
+    throw new Error(`Carrito no encontrado: ${cartId}`);
+  }
+  const totalAmount = Math.round(Number(cart.total || cart.subtotal || 0));
+  if (totalAmount <= 0) {
+    throw new Error("El monto del carrito debe ser mayor a 0 COP.");
+  }
+
+  const methods = Array.isArray(existing.bold_payment_methods)
+    ? existing.bold_payment_methods
+    : ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"];
+
+  const payload: Record<string, unknown> = {
+    amount_type: "CLOSE",
+    amount: {
+      currency: "COP",
+      total_amount: totalAmount,
+      tip_amount: 0,
+    },
+    description:
+      customDescription || `Aura Jewelry - Pedido carrito ${cartId}`,
+    payment_methods: methods,
+  };
+
+  if (
+    existing.bold_callback_url &&
+    existing.bold_callback_url.startsWith("https://")
+  ) {
+    payload.callback_url = existing.bold_callback_url;
+  }
+
+  const resp = await fetch("https://integrations.api.bold.co/online/link/v1", {
+    method: "POST",
+    headers: {
+      Authorization: `x-api-key ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >;
+  if (!resp.ok) {
+    throw new Error(
+      `Bold API rechazó la creación del link (HTTP ${resp.status}): ${JSON.stringify(data)}`
+    );
+  }
+
+  const linkPayload = (data.payload as Record<string, unknown>) || data;
+  return {
+    ok: true,
+    cart_id: cartId,
+    amount_cop: totalAmount,
+    payment_link: linkPayload.payment_link || null,
+    url: linkPayload.url || linkPayload.payment_link_url || null,
+    raw: data,
+  };
+}
+
+export async function recordBoldWebhookEvent(
+  container: MedusaContainer,
+  body: Record<string, unknown>
+) {
+  await ensureDemoTables(container);
+  const eventId = body.id ? String(body.id) : null;
+  const eventType = body.type ? String(body.type) : null;
+  const subject = body.subject ? String(body.subject) : null;
+  const dataObj = (body.data as Record<string, unknown> | undefined) || {};
+  const metaObj =
+    (dataObj.metadata as Record<string, unknown> | undefined) || {};
+  const cartId = metaObj.cart_id
+    ? String(metaObj.cart_id)
+    : body.cart_id
+      ? String(body.cart_id)
+      : null;
+
+  const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
+    raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
+  };
+
+  await pg.raw(
+    `INSERT INTO aura_bold_webhooks (event_id, event_type, subject, cart_id, payload)
+     VALUES (?, ?, ?, ?, ?::jsonb)`,
+    [eventId, eventType, subject, cartId, JSON.stringify(body)]
+  );
+
+  let completedOrder: Record<string, unknown> | null = null;
+  if (eventType === "SALE_APPROVED" && cartId) {
+    try {
+      const prepared = await prepareCheckoutForCart(container, {
+        cartId,
+        completeOrder: true,
+      });
+      completedOrder = prepared.order;
+    } catch {
+      // Si el carrito ya había sido completado o falta dirección, el evento queda registrado igualmente
+    }
+  }
+
+  return {
+    ok: true,
+    event_type: eventType,
+    cart_id: cartId,
+    order_completed: completedOrder ? completedOrder.display_id : null,
   };
 }

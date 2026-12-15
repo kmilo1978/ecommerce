@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  BoldPaymentSettingsMasked,
   createOrAddCart,
   DemoPromotion,
   formatCop,
@@ -80,6 +81,7 @@ type AdminTab =
   | "promotions"
   | "upsell"
   | "abandoned"
+  | "payments"
   | "orders"
   | "chats"
   | "sync";
@@ -127,21 +129,65 @@ export default function AdminDashboardPage() {
   const [csvText, setCsvText] = useState("");
   const [syncResult, setSyncResult] = useState<string | null>(null);
 
+  // Estado pasarela Bold Colombia
+  const [paymentSettings, setPaymentSettings] =
+    useState<BoldPaymentSettingsMasked | null>(null);
+  const [activeProviderDraft, setActiveProviderDraft] = useState<
+    "pp_system_default" | "bold"
+  >("pp_system_default");
+  const [boldEnvDraft, setBoldEnvDraft] = useState<"sandbox" | "production">(
+    "sandbox"
+  );
+  const [boldApiKeyInput, setBoldApiKeyInput] = useState("");
+  const [boldWebhookSecretInput, setBoldWebhookSecretInput] = useState("");
+  const [boldMethodsDraft, setBoldMethodsDraft] = useState<string[]>([
+    "CREDIT_CARD",
+    "PSE",
+    "NEQUI",
+    "BOTON_BANCOLOMBIA",
+  ]);
+  const [boldCallbackDraft, setBoldCallbackDraft] = useState("");
+  const [savingBold, setSavingBold] = useState(false);
+  const [testingBold, setTestingBold] = useState(false);
+  const [boldTestResult, setBoldTestResult] = useState<{
+    ok: boolean;
+    status?: number;
+    message: string;
+  } | null>(null);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+
   const loadOverview = useCallback(async (targetUpsellCat?: string) => {
     setLoading(true);
     setError(null);
     try {
-      const [ovRes, prRes, abRes, upRes] = await Promise.all([
+      const [ovRes, prRes, abRes, upRes, payRes] = await Promise.all([
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/overview`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/promotions`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/abandoned-carts`, { cache: "no-store" }),
         fetch(`${MEDUSA_BACKEND_URL}/admin-demo/upsell-rules`, { cache: "no-store" }),
+        fetch(`${MEDUSA_BACKEND_URL}/admin-demo/payment-settings`, { cache: "no-store" }),
       ]);
       if (!ovRes.ok) {
         throw new Error(`Error consultando panel (${ovRes.status})`);
       }
       const json: OverviewData = await ovRes.json();
       setData(json);
+
+      if (payRes.ok) {
+        const payJson = await payRes.json();
+        if (payJson.settings) {
+          const s: BoldPaymentSettingsMasked = payJson.settings;
+          setPaymentSettings(s);
+          setActiveProviderDraft(s.active_provider);
+          setBoldEnvDraft(s.bold_environment);
+          setBoldMethodsDraft(
+            s.bold_payment_methods?.length
+              ? s.bold_payment_methods
+              : ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"]
+          );
+          setBoldCallbackDraft(s.bold_callback_url || "");
+        }
+      }
 
       if (prRes.ok) {
         const pJson = await prRes.json();
@@ -401,6 +447,130 @@ export default function AdminDashboardPage() {
     setSyncResult(JSON.stringify(json, null, 2));
   };
 
+  const handleToggleBoldMethod = (methodId: string) => {
+    setBoldMethodsDraft((prev) =>
+      prev.includes(methodId)
+        ? prev.filter((m) => m !== methodId)
+        : [...prev, methodId]
+    );
+  };
+
+  const handleSaveBoldSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingBold(true);
+    setBoldTestResult(null);
+    setStatusMsg(null);
+    try {
+      const payload: Record<string, unknown> = {
+        active_provider: activeProviderDraft,
+        bold_environment: boldEnvDraft,
+        bold_payment_methods: boldMethodsDraft.length
+          ? boldMethodsDraft
+          : ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"],
+        bold_callback_url: boldCallbackDraft.trim(),
+      };
+      if (boldApiKeyInput.trim()) {
+        payload.bold_api_key = boldApiKeyInput.trim();
+      }
+      if (boldWebhookSecretInput.trim()) {
+        payload.bold_webhook_secret = boldWebhookSecretInput.trim();
+      }
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/payment-settings`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.message || "No se pudo guardar la configuración de pagos.");
+      }
+      setBoldApiKeyInput("");
+      setBoldWebhookSecretInput("");
+      setStatusMsg(
+        activeProviderDraft === "bold"
+          ? "Configuración de Bold guardada. El checkout ahora ofrece pago con Bold."
+          : "Configuración guardada. Modo de pago simulado (pp_system_default) activo."
+      );
+      await loadOverview();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error ? err.message : "Error guardando configuración de pagos."
+      );
+    } finally {
+      setSavingBold(false);
+    }
+  };
+
+  const handleTestBoldConnection = async () => {
+    setTestingBold(true);
+    setBoldTestResult(null);
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/payment-settings/test-bold`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            bold_api_key: boldApiKeyInput.trim() || undefined,
+          }),
+        }
+      );
+      const json = await res.json();
+      setBoldTestResult({
+        ok: Boolean(json.ok),
+        status: json.status,
+        message:
+          json.message ||
+          (json.ok ? "Conexión verificada con Bold." : "Error conectando con Bold."),
+      });
+    } catch (err) {
+      setBoldTestResult({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Error de red probando conexión con Bold.",
+      });
+    } finally {
+      setTestingBold(false);
+    }
+  };
+
+  const handleClearBoldKeys = async () => {
+    setSavingBold(true);
+    setBoldTestResult(null);
+    try {
+      const res = await fetch(
+        `${MEDUSA_BACKEND_URL}/admin-demo/payment-settings`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clear_keys: true,
+            active_provider: "pp_system_default",
+          }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.message || "Error limpiando llaves.");
+      }
+      setBoldApiKeyInput("");
+      setBoldWebhookSecretInput("");
+      setStatusMsg("Llaves de Bold eliminadas y proveedor restaurado a modo simulado.");
+      await loadOverview();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error ? err.message : "Error limpiando credenciales de Bold."
+      );
+    } finally {
+      setSavingBold(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-8">
       <div className="border-b border-sandBorder pb-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
@@ -475,6 +645,7 @@ export default function AdminDashboardPage() {
             ["promotions", "Promociones y cupones"],
             ["upsell", "Upsell (Manual / Auto)"],
             ["abandoned", "Carritos abandonados"],
+            ["payments", "Pagos y Bold"],
             ["orders", "Pedidos y leads"],
             ["chats", "Conversaciones WhatsApp"],
             ["sync", "CSV y Google Sheets"],
@@ -1160,6 +1331,306 @@ export default function AdminDashboardPage() {
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Pestaña Pagos y Bold */}
+      {!loading && !error && data && tab === "payments" && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form
+              onSubmit={handleSaveBoldSettings}
+              className="lg:col-span-7 bg-white border border-sandBorder rounded-lg p-5 space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sandBorder pb-3">
+                <div>
+                  <h2 className="font-serif text-2xl font-semibold text-ink">
+                    Pasarela de pagos Bold Colombia
+                  </h2>
+                  <p className="text-xs text-inkMuted mt-0.5">
+                    Configura tu llave API de Bold (`integrations.api.bold.co`) o mantén el proveedor simulado para pruebas sin cobro real.
+                  </p>
+                </div>
+                <span
+                  className={`px-3 py-1 rounded text-xs font-semibold ${
+                    paymentSettings?.has_api_key
+                      ? "bg-green-100 text-green-900"
+                      : "bg-sand text-ink"
+                  }`}
+                >
+                  {paymentSettings?.has_api_key
+                    ? `Llave configurada (${paymentSettings.api_key_masked})`
+                    : "Sin llave Bold guardada"}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-ink">
+                  Proveedor de pago activo en la tienda
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="min-h-[56px] flex items-start gap-2.5 p-3 border border-sandBorder rounded-md bg-ivory cursor-pointer">
+                    <input
+                      type="radio"
+                      name="active_provider"
+                      value="pp_system_default"
+                      checked={activeProviderDraft === "pp_system_default"}
+                      onChange={() => setActiveProviderDraft("pp_system_default")}
+                      className="mt-1 accent-[#8B6720]"
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold text-ink">
+                        Simulado (pp_system_default)
+                      </span>
+                      <span className="block text-xs text-inkMuted">
+                        Ideal para demostraciones sin tarjeta real.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="min-h-[56px] flex items-start gap-2.5 p-3 border border-sandBorder rounded-md bg-ivory cursor-pointer">
+                    <input
+                      type="radio"
+                      name="active_provider"
+                      value="bold"
+                      checked={activeProviderDraft === "bold"}
+                      onChange={() => setActiveProviderDraft("bold")}
+                      className="mt-1 accent-[#8B6720]"
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold text-ink">
+                        Bold Colombia (Link de Pago)
+                      </span>
+                      <span className="block text-xs text-inkMuted">
+                        Genera enlaces reales con PSE, Nequi y tarjetas.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="bold-env"
+                    className="block text-xs font-semibold text-ink mb-1"
+                  >
+                    Entorno Bold
+                  </label>
+                  <select
+                    id="bold-env"
+                    value={boldEnvDraft}
+                    onChange={(e) =>
+                      setBoldEnvDraft(
+                        e.target.value === "production" ? "production" : "sandbox"
+                      )
+                    }
+                    className="aura-input"
+                  >
+                    <option value="sandbox">Pruebas (Sandbox)</option>
+                    <option value="production">Producción</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="bold-callback"
+                    className="block text-xs font-semibold text-ink mb-1"
+                  >
+                    URL de retorno tras pagar (opcional HTTPS)
+                  </label>
+                  <input
+                    id="bold-callback"
+                    type="url"
+                    placeholder="https://tutienda.com/checkout"
+                    value={boldCallbackDraft}
+                    onChange={(e) => setBoldCallbackDraft(e.target.value)}
+                    className="aura-input"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="bold-api-key"
+                    className="block text-xs font-semibold text-ink"
+                  >
+                    Llave de identidad Bold (Authorization x-api-key)
+                  </label>
+                  <span className="block text-xs text-inkMuted mb-1">
+                    {paymentSettings?.has_api_key
+                      ? `Guardada: ${paymentSettings.api_key_masked}. Déjala vacía para conservarla.`
+                      : "Pega aquí la llave API de tu panel Bold."}
+                  </span>
+                  <input
+                    id="bold-api-key"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder={
+                      paymentSettings?.has_api_key
+                        ? "•••••••••••••••• (conservar actual)"
+                        : "Pega tu x-api-key de Bold"
+                    }
+                    value={boldApiKeyInput}
+                    onChange={(e) => setBoldApiKeyInput(e.target.value)}
+                    className="aura-input font-mono text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="bold-webhook-secret"
+                    className="block text-xs font-semibold text-ink"
+                  >
+                    Llave secreta Webhook Bold (opcional)
+                  </label>
+                  <span className="block text-xs text-inkMuted mb-1">
+                    {paymentSettings?.has_webhook_secret
+                      ? "Secreto configurado. Déjalo vacío para conservarlo."
+                      : "Para validar firma de eventos en producción."}
+                  </span>
+                  <input
+                    id="bold-webhook-secret"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Opcional: secreto webhook Bold"
+                    value={boldWebhookSecretInput}
+                    onChange={(e) => setBoldWebhookSecretInput(e.target.value)}
+                    className="aura-input font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-ink">
+                  Métodos de pago habilitados en el Link de Pagos Bold
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {(
+                    [
+                      ["CREDIT_CARD", "Tarjeta"],
+                      ["PSE", "PSE"],
+                      ["NEQUI", "Nequi"],
+                      ["BOTON_BANCOLOMBIA", "Bancolombia"],
+                    ] as const
+                  ).map(([code, label]) => (
+                    <label
+                      key={code}
+                      className="min-h-[44px] flex items-center gap-2 px-3 border border-sandBorder rounded-md bg-ivory text-xs font-medium text-ink cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={boldMethodsDraft.includes(code)}
+                        onChange={() => handleToggleBoldMethod(code)}
+                        className="accent-[#8B6720]"
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {boldTestResult && (
+                <div
+                  role="status"
+                  className={`p-3 rounded-md border text-xs ${
+                    boldTestResult.ok
+                      ? "bg-green-50 border-green-300 text-green-900"
+                      : "bg-amber-50 border-amber-300 text-ink"
+                  }`}
+                >
+                  <p className="font-semibold">
+                    {boldTestResult.ok
+                      ? "Conexión con Bold exitosa"
+                      : `Respuesta de Bold${boldTestResult.status ? ` (HTTP ${boldTestResult.status})` : ""}`}
+                  </p>
+                  <p className="mt-1">{boldTestResult.message}</p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-3 pt-1">
+                <button
+                  type="submit"
+                  disabled={savingBold}
+                  className="min-h-[44px] px-5 rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted disabled:opacity-50"
+                >
+                  {savingBold ? "Guardando..." : "Guardar configuración Bold"}
+                </button>
+                <button
+                  type="button"
+                  disabled={testingBold}
+                  onClick={() => void handleTestBoldConnection()}
+                  className="min-h-[44px] px-4 rounded-md bg-gold text-white text-sm font-semibold hover:bg-goldDark disabled:opacity-50"
+                >
+                  {testingBold ? "Probando Bold API..." : "Probar conexión con Bold API"}
+                </button>
+                {paymentSettings?.has_api_key && (
+                  <button
+                    type="button"
+                    disabled={savingBold}
+                    onClick={() => void handleClearBoldKeys()}
+                    className="min-h-[44px] px-4 rounded-md border border-sandBorder bg-white text-sm font-medium text-ink hover:bg-sand"
+                  >
+                    Limpiar llaves
+                  </button>
+                )}
+              </div>
+            </form>
+
+            <div className="lg:col-span-5 space-y-5">
+              <div className="bg-white border border-sandBorder rounded-lg p-5 space-y-3">
+                <h3 className="font-serif text-xl font-semibold text-ink">
+                  URL de Webhook para tu cuenta Bold
+                </h3>
+                <p className="text-xs text-inkMuted">
+                  Copia esta ruta en el panel de desarrolladores de Bold para recibir notificaciones automáticas (<code className="font-mono">SALE_APPROVED</code>, <code className="font-mono">SALE_REJECTED</code>) y cerrar pedidos en Medusa.
+                </p>
+                <div className="p-3 rounded bg-ivory border border-sandBorder font-mono text-xs break-all text-ink">
+                  {paymentSettings?.webhook_endpoint ||
+                    `${MEDUSA_BACKEND_URL}/hooks/payment/bold`}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url =
+                      paymentSettings?.webhook_endpoint ||
+                      `${MEDUSA_BACKEND_URL}/hooks/payment/bold`;
+                    void navigator.clipboard?.writeText(url);
+                    setCopiedWebhook(true);
+                    setTimeout(() => setCopiedWebhook(false), 2500);
+                  }}
+                  className="min-h-[44px] px-4 rounded-md border border-sandBorder bg-white text-xs font-semibold text-ink hover:bg-sand"
+                >
+                  {copiedWebhook ? "URL copiada al portapapeles" : "Copiar URL de webhook"}
+                </button>
+              </div>
+
+              <div className="bg-white border border-sandBorder rounded-lg p-5 space-y-3">
+                <h3 className="font-serif text-xl font-semibold text-ink">
+                  Eventos Webhook recibidos
+                </h3>
+                {!paymentSettings?.webhook_events?.length ? (
+                  <p className="text-xs text-inkMuted">
+                    Aún no se han recibido notificaciones desde Bold en <code className="font-mono">/hooks/payment/bold</code>.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-sandBorder text-xs max-h-72 overflow-y-auto">
+                    {paymentSettings.webhook_events.map((ev) => (
+                      <li key={ev.id} className="py-2.5 space-y-0.5">
+                        <p className="font-semibold text-ink">
+                          {ev.event_type || "EVENTO"} {ev.subject ? `· ${ev.subject}` : ""}
+                        </p>
+                        <p className="text-inkMuted font-mono">
+                          {ev.cart_id ? `Carrito: ${ev.cart_id}` : ev.event_id || "Sin cart_id"}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

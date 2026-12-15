@@ -5,9 +5,12 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCart } from "@/components/CartContext";
 import {
+  createBoldPaymentLink,
   fetchAuraCatalog,
+  fetchStorePaymentConfig,
   formatCop,
   MEDUSA_BACKEND_URL,
+  StorePaymentConfig,
 } from "@/lib/medusa";
 
 type OrderReceipt = {
@@ -40,6 +43,17 @@ function CheckoutInner() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<OrderReceipt | null>(null);
+  const [paymentConfig, setPaymentConfig] = useState<StorePaymentConfig | null>(
+    null
+  );
+  const [selectedGateway, setSelectedGateway] = useState<
+    "pp_system_default" | "bold"
+  >("pp_system_default");
+  const [boldLinkResult, setBoldLinkResult] = useState<{
+    url: string;
+    amount_cop: number;
+    cart_id: string;
+  } | null>(null);
 
   useEffect(() => {
     if (urlCartId && urlCartId !== cartId) {
@@ -48,18 +62,27 @@ function CheckoutInner() {
   }, [urlCartId, cartId, syncCartId]);
 
   useEffect(() => {
-    const loadShipping = async () => {
+    const loadShippingAndPayments = async () => {
       try {
-        const res = await fetchAuraCatalog();
+        const [res, payCfg] = await Promise.all([
+          fetchAuraCatalog(),
+          fetchStorePaymentConfig(),
+        ]);
         setShippingOptions(res.shipping_options || []);
         if (res.shipping_options?.[0]) {
           setSelectedShipping(res.shipping_options[0].id);
+        }
+        setPaymentConfig(payCfg);
+        if (payCfg.active_provider === "bold" && payCfg.bold_ready) {
+          setSelectedGateway("bold");
+        } else {
+          setSelectedGateway("pp_system_default");
         }
       } catch {
         // Si falla el listado inicial, el backend aplicará la tarifa por defecto
       }
     };
-    void loadShipping();
+    void loadShippingAndPayments();
   }, []);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -72,7 +95,11 @@ function CheckoutInner() {
 
     setSubmitting(true);
     setError(null);
+    setBoldLinkResult(null);
     try {
+      const useBoldGateway =
+        selectedGateway === "bold" && Boolean(paymentConfig?.bold_ready);
+
       const res = await fetch(
         `${MEDUSA_BACKEND_URL}/agent/tools/generate_checkout`,
         {
@@ -87,12 +114,37 @@ function CheckoutInner() {
             city,
             address_1: address,
             shipping_option_id: selectedShipping || undefined,
-            complete_order: true,
+            complete_order: !useBoldGateway,
           }),
         }
       );
       const data = await res.json();
-      if (!res.ok || !data.ok || !data.order) {
+      if (!res.ok || !data.ok) {
+        throw new Error(
+          data.message || "No fue posible preparar el checkout del pedido."
+        );
+      }
+
+      if (useBoldGateway) {
+        const linkRes = await createBoldPaymentLink({
+          cartId: activeId,
+          description: `Pedido Aura Jewelry (${firstName} ${lastName})`,
+        });
+        const paymentUrl = linkRes.url || linkRes.payment_link;
+        if (!paymentUrl) {
+          throw new Error(
+            "Bold respondió sin enlace de pago válido. Verifica la llave API en el panel administrativo."
+          );
+        }
+        setBoldLinkResult({
+          url: paymentUrl,
+          amount_cop: linkRes.amount_cop,
+          cart_id: linkRes.cart_id,
+        });
+        return;
+      }
+
+      if (!data.order) {
         throw new Error(
           data.message || "No fue posible completar el pedido de prueba."
         );
@@ -360,14 +412,78 @@ function CheckoutInner() {
               })}
             </div>
 
-            <div className="p-4 rounded-md bg-sand border border-sandBorder space-y-1">
-              <p className="text-sm font-semibold text-ink">
-                Pago simulado de demostración (pp_system_default)
+            <div className="space-y-2 pt-1">
+              <p className="text-xs font-semibold text-ink">
+                Método de pago
               </p>
-              <p className="text-xs text-inkMuted">
-                No solicita tarjeta real. Al confirmar, Medusa registra el pedido y actualiza la reserva de inventario.
-              </p>
+
+              <label className="min-h-[56px] flex items-start gap-2.5 p-3 rounded-md bg-sand border border-sandBorder cursor-pointer">
+                <input
+                  type="radio"
+                  name="gateway"
+                  value="pp_system_default"
+                  checked={selectedGateway === "pp_system_default"}
+                  onChange={() => setSelectedGateway("pp_system_default")}
+                  className="mt-1 accent-[#8B6720]"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-ink">
+                    Pago simulado de demostración (pp_system_default)
+                  </span>
+                  <span className="block text-xs text-inkMuted">
+                    No solicita tarjeta real. Al confirmar, Medusa registra el pedido y actualiza la reserva de inventario.
+                  </span>
+                </span>
+              </label>
+
+              {paymentConfig?.bold_ready ? (
+                <label className="min-h-[56px] flex items-start gap-2.5 p-3 rounded-md bg-ivory border border-gold cursor-pointer">
+                  <input
+                    type="radio"
+                    name="gateway"
+                    value="bold"
+                    checked={selectedGateway === "bold"}
+                    onChange={() => setSelectedGateway("bold")}
+                    className="mt-1 accent-[#8B6720]"
+                  />
+                  <span>
+                    <span className="block text-sm font-semibold text-ink">
+                      Pagar con Bold Colombia ({paymentConfig.bold_environment})
+                    </span>
+                    <span className="block text-xs text-inkMuted">
+                      Genera un Link de Pagos oficial con {paymentConfig.bold_payment_methods.join(", ")}.
+                    </span>
+                  </span>
+                </label>
+              ) : (
+                <p className="text-xs text-inkMuted px-1">
+                  ¿Deseas probar cobros con Bold? Configura tu llave en{" "}
+                  <Link href="/admin" className="underline text-goldDark font-medium">
+                    Panel Admin (Pagos y Bold)
+                  </Link>
+                  .
+                </p>
+              )}
             </div>
+
+            {boldLinkResult && (
+              <div className="p-4 rounded-md bg-goldLight border border-gold space-y-3">
+                <p className="text-sm font-semibold text-ink">
+                  Link de pagos Bold listo ({formatCop(boldLinkResult.amount_cop)})
+                </p>
+                <p className="text-xs text-inkMuted">
+                  Cuando Bold apruebe el pago y envíe el webhook <code className="font-mono">SALE_APPROVED</code>, Medusa completará automáticamente el carrito <code className="font-mono">{boldLinkResult.cart_id}</code>.
+                </p>
+                <a
+                  href={boldLinkResult.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-h-[44px] px-5 inline-flex items-center justify-center rounded-md bg-ink text-ivory text-sm font-semibold hover:bg-inkMuted"
+                >
+                  Ir a pagar en Bold
+                </a>
+              </div>
+            )}
 
             {error && (
               <div role="alert" className="p-3 rounded-md bg-red-50 border border-red-300 text-sm text-ink">
@@ -381,7 +497,11 @@ function CheckoutInner() {
               className="w-full min-h-[48px] rounded-md bg-ink text-ivory text-base font-semibold hover:bg-inkMuted disabled:opacity-50"
             >
               {submitting
-                ? "Generando pedido de prueba en Medusa..."
+                ? selectedGateway === "bold"
+                  ? "Generando enlace de pago en Bold..."
+                  : "Generando pedido de prueba en Medusa..."
+                : selectedGateway === "bold" && paymentConfig?.bold_ready
+                ? "Generar enlace de pago con Bold"
                 : "Confirmar pedido de prueba"}
             </button>
           </form>
