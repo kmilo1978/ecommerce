@@ -105,9 +105,12 @@ const PRODUCT_GRAPH_FIELDS = [
 ];
 
 let tablesReady = false;
+let tablesInitPromise: Promise<void> | null = null;
 
 export async function ensureDemoTables(container: MedusaContainer): Promise<void> {
   if (tablesReady) return;
+  if (tablesInitPromise) return tablesInitPromise;
+  tablesInitPromise = (async () => {
   const pg = container.resolve(ContainerRegistrationKeys.PG_CONNECTION) as {
     raw: (sql: string, bindings?: unknown[]) => Promise<unknown>;
   };
@@ -247,6 +250,11 @@ export async function ensureDemoTables(container: MedusaContainer): Promise<void
   `);
 
   tablesReady = true;
+  })().catch((err) => {
+    tablesInitPromise = null;
+    throw err;
+  });
+  return tablesInitPromise;
 }
 
 export function formatCop(amount: number): string {

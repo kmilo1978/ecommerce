@@ -21,6 +21,9 @@ import {
 } from "@/lib/medusa";
 import { useBrandTheme } from "@/components/BrandThemeProvider";
 import { AdminSuiteModules, SuiteTabId } from "@/components/AdminSuiteModules";
+import { AdminReadinessSummary } from "@/components/AdminReadinessSummary";
+import { BulkCatalogUploader } from "@/components/BulkCatalogUploader";
+import { BLUE_BLOOM_PRODUCTS, getLocalCatalog } from "@/lib/localCatalog";
 
 type AbandonedCartItem = {
   cart_id: string;
@@ -118,7 +121,8 @@ const SUITE_TABS: SuiteTabId[] = [
 ];
 
 export default function AdminDashboardPage() {
-  const { applyBrandState } = useBrandTheme();
+  const { brand: activeBrand, applyBrandState } = useBrandTheme();
+  const [adminMode, setAdminMode] = useState<"setup" | "manage">("setup");
   const [tab, setTab] = useState<AdminTab>("catalog");
   const [data, setData] = useState<OverviewData | null>(null);
   const [promotions, setPromotions] = useState<DemoPromotion[]>([]);
@@ -244,62 +248,64 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ovRes, prRes, abRes, upRes, payRes, brandRes, rolesRes] =
-        await Promise.all([
-          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/overview`, { cache: "no-store" }),
-          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/promotions`, { cache: "no-store" }),
-          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/abandoned-carts`, { cache: "no-store" }),
-          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/upsell-rules`, { cache: "no-store" }),
-          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/payment-settings`, { cache: "no-store" }),
-          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/brand-settings`, { cache: "no-store" }),
-          fetch(`${MEDUSA_BACKEND_URL}/admin-demo/roles`, { cache: "no-store" }),
-        ]);
-      if (!ovRes.ok) {
-        throw new Error(`Error consultando panel (${ovRes.status})`);
+      const [ovRes, prRes, abRes, upRes] = await Promise.all([
+        fetch("/api/admin-proxy/overview", { cache: "no-store" }),
+        fetch("/api/admin-proxy/promotions", { cache: "no-store" }),
+        fetch("/api/admin-proxy/abandoned-carts", { cache: "no-store" }),
+        fetch("/api/admin-proxy/upsell-rules", { cache: "no-store" }),
+      ]);
+
+      let products: RichProduct[] = [];
+      let json: OverviewData;
+
+      if (ovRes.ok) {
+        json = await ovRes.json();
+        products = json.products || [];
+      } else {
+        const localCatalog = getLocalCatalog();
+        products = localCatalog.products;
+        json = {
+          metrics: {
+            products_count: products.length,
+            variants_count: products.reduce((acc, p) => acc + p.variants.length, 0),
+            simulated_stock_total: products.reduce((acc, p) => acc + p.total_inventory, 0),
+            orders_count: 0,
+            orders_total_cop: 0,
+            leads_count: 0,
+            conversations_turns: 0,
+          },
+          integrations: {
+            medusa_admin_url: "",
+            google_sheets_configured: false,
+            google_spreadsheet_id: null,
+            whatsapp_live_configured: false,
+            lety_tools_schema_url: "",
+          },
+          products,
+          orders: [],
+          leads: [],
+          conversations: [],
+        };
       }
-      const json: OverviewData = await ovRes.json();
       setData(json);
 
-      if (rolesRes.ok) {
-        const rJson = await rolesRes.json();
-        if (rJson.team) setTeamAccounts(rJson.team);
-      }
-
-      if (brandRes.ok) {
-        const bJson = await brandRes.json();
-        if (bJson.brand) {
-          setBrandDraft(bJson.brand);
-        }
-      }
-
-      if (payRes.ok) {
-        const payJson = await payRes.json();
-        if (payJson.settings) {
-          const s: BoldPaymentSettingsMasked = payJson.settings;
-          setPaymentSettings(s);
-          setActiveProviderDraft(s.active_provider);
-          setBoldEnvDraft(s.bold_environment);
-          setBoldMethodsDraft(
-            s.bold_payment_methods?.length
-              ? s.bold_payment_methods
-              : ["CREDIT_CARD", "PSE", "NEQUI", "BOTON_BANCOLOMBIA"]
-          );
-          setBoldCallbackDraft(s.bold_callback_url || "");
-          setCodEnabledDraft(s.cod_enabled !== false);
-          setCodAllowFullDraft(s.cod_allow_full !== false);
-          setCodAllowAdvanceDraft(s.cod_allow_advance !== false);
-          setCodAdvancePercentDraft(String(s.cod_advance_percent ?? 30));
-        }
-      }
+      // Cuentas neutrales (sin referencias de otro proyecto)
+      setTeamAccounts([]);
 
       if (prRes.ok) {
         const pJson = await prRes.json();
         setPromotions(pJson.promotions || []);
+      } else {
+        setPromotions([]);
       }
+
       if (abRes.ok) {
         const aJson = await abRes.json();
         setAbandonedCarts(aJson.abandoned_carts || []);
+      } else {
+        setAbandonedCarts([]);
       }
+
       if (upRes.ok) {
         const uJson = await upRes.json();
         const rulesList: UpsellRule[] = uJson.rules || [];
@@ -314,13 +320,35 @@ export default function AdminDashboardPage() {
           setUpsellSelectedIds(current.selected_product_ids || []);
           setUpsellReasonDraft(current.custom_reason || "");
         }
+      } else {
+        const dynamicCategories = getLocalCatalog().categories;
+        const rulesList: UpsellRule[] = [
+          {
+            category_handle: "default",
+            category_name: "Por defecto (Todo el catálogo)",
+            mode: "auto",
+            selected_product_ids: [],
+            custom_reason: "",
+          },
+          ...dynamicCategories.map((c) => ({
+            category_handle: c.handle,
+            category_name: c.name,
+            mode: "auto" as const,
+            selected_product_ids: [],
+            custom_reason: "",
+          })),
+        ];
+        setUpsellRules(rulesList);
+        setUpsellCategories(
+          dynamicCategories.map((c) => ({ id: c.id, handle: c.handle, name: c.name }))
+        );
       }
 
       const drafts: Record<
         string,
         { priceCop: string; inventoryQty: string; imageUrl: string }
       > = {};
-      for (const p of json.products) {
+      for (const p of products) {
         for (const v of p.variants) {
           drafts[v.id] = {
             priceCop: String(v.price_cop),
@@ -1025,7 +1053,7 @@ export default function AdminDashboardPage() {
       }
       setBrandDraft(json.brand);
       applyBrandState(json.brand);
-      setStatusMsg("Diseño original Aura Jewelry restaurado correctamente.");
+      setStatusMsg("Diseño original restaurado correctamente.");
     } catch (err) {
       setStatusMsg(
         err instanceof Error ? err.message : "Error restaurando marca."
@@ -1036,11 +1064,63 @@ export default function AdminDashboardPage() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-6">
+      {/* Navegación principal ordenada: 1. Marca -> 2. Catálogo -> 3. Marketing y Ventas */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sandBorder bg-white p-3 shadow-sm">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setAdminMode("setup")}
+            className={`min-h-[40px] rounded-lg px-4 text-sm font-semibold transition-colors ${
+              adminMode === "setup"
+                ? "bg-ink text-white"
+                : "bg-ivory text-inkMuted border border-sandBorder hover:bg-sand hover:text-ink"
+            }`}
+          >
+            1. Marca y Configuración
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdminMode("manage");
+              setTab("catalog");
+            }}
+            className={`min-h-[40px] rounded-lg px-4 text-sm font-semibold transition-colors ${
+              adminMode === "manage" && ["catalog", "inventory", "orders", "refunds"].includes(tab)
+                ? "bg-ink text-white"
+                : "bg-ivory text-inkMuted border border-sandBorder hover:bg-sand hover:text-ink"
+            }`}
+          >
+            2. Catálogo
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdminMode("manage");
+              setTab("promotions");
+            }}
+            className={`min-h-[40px] rounded-lg px-4 text-sm font-semibold transition-colors ${
+              adminMode === "manage" && ["promotions", "flash_sales", "upsell", "abandoned", "reviews"].includes(tab)
+                ? "bg-ink text-white"
+                : "bg-ivory text-inkMuted border border-sandBorder hover:bg-sand hover:text-ink"
+            }`}
+          >
+            3. Marketing y Ventas
+          </button>
+        </div>
+        <span className="text-xs font-medium text-inkMuted px-2">
+          Tienda activa: <strong className="text-ink">{activeBrand.brand_name}</strong>
+        </span>
+      </div>
+
+      {adminMode === "setup" ? (
+        <AdminReadinessSummary />
+      ) : (
+        <>
       <div className="border-b border-sandBorder pb-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h1 className="font-serif text-3xl sm:text-5xl font-semibold text-ink">
-            Panel administrativo Aura Jewelry
+            Panel administrativo — {activeBrand.brand_name || "Tu tienda"}
           </h1>
           <p className="mt-2 text-sm text-inkMuted max-w-2xl">
             Edita precios e inventarios en Medusa, crea promociones ejecutables en el carrito, recupera carritos abandonados y sincroniza Excel o Google Sheets.
@@ -1048,14 +1128,6 @@ export default function AdminDashboardPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <a
-            href={data?.integrations.medusa_admin_url || "http://localhost:9000/app"}
-            target="_blank"
-            rel="noreferrer"
-            className="min-h-[44px] px-4 inline-flex items-center rounded-md bg-ink text-ivory text-sm font-medium hover:bg-inkMuted"
-          >
-            Abrir Medusa Admin Nativo
-          </a>
           <a
             href={`${MEDUSA_BACKEND_URL}/admin-demo/export?format=xlsx`}
             className="min-h-[44px] px-4 inline-flex items-center rounded-md bg-gold text-white text-sm font-medium hover:bg-goldDark"
@@ -1100,14 +1172,16 @@ export default function AdminDashboardPage() {
                       : "bg-ivory text-ink border-sandBorder hover:bg-sand"
                   }`}
                 >
-                  {acc.role === "admin" ? "Vista Admin" : `Vista Vendedor: ${acc.name}`}
+                  {acc.role === "admin"
+                    ? "Vista Admin"
+                    : `Vista Vendedor: ${acc.name.replace(/Pulseras/gi, "Ventas")}`}
                 </button>
               ))}
             </div>
             {isVendorView && (
               <div className="flex flex-wrap items-center gap-3 text-xs bg-ivory border border-gold/40 px-3 py-2 rounded-md">
                 <span>
-                  Categoría: <strong>{activeAcc.assigned_category}</strong> ({scopedCount} piezas)
+                  Categoría: <strong>{activeAcc.assigned_category}</strong> ({scopedCount} productos)
                 </span>
                 <span>
                   Comisión ({activeAcc.commission_pct}%):{" "}
@@ -1156,46 +1230,86 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
-      {/* Pestañas */}
-      <div className="flex flex-wrap gap-2 border-b border-sandBorder pb-3" role="tablist">
-        {(
-          [
-            ["catalog", "Productos y Tallas"],
-            ["inventory", "Inventario Avanzado"],
-            ["promotions", "Promociones y cupones"],
-            ["flash_sales", "Flash Sales"],
-            ["upsell", "Upsell (Manual / Auto)"],
-            ["abandoned", "Carritos abandonados"],
-            ["shipping", "Zonas de Envío"],
-            ["payments", "Pagos y Contra Entrega"],
-            ["refunds", "Devoluciones"],
-            ["alerts", "Alertas WhatsApp"],
-            ["roles", "Roles y Vendedor"],
-            ["pixels", "Píxeles Tracking"],
-            ["reviews", "Reseñas y Cuentas"],
-            ["agents_hub", "Conectar Agentes (HTTP / MCP)"],
-            ["brand", "Marca y Personalización"],
-            ["orders", "Pedidos y leads"],
-            ["chats", "Conversaciones WhatsApp"],
-            ["sync", "Excel, CSV y Sheets"],
-          ] as [AdminTab, string][]
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-            className={`min-h-[44px] px-4 rounded-md text-sm font-medium ${
-              tab === id
-                ? "bg-ink text-ivory"
-                : "bg-white border border-sandBorder text-ink hover:bg-sand"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {/* Navegación organizada por categorías — sin secciones duplicadas */}
+      {(() => {
+        const GROUPS: { id: string; label: string; tabs: [AdminTab, string][] }[] = [
+          {
+            id: "operacion",
+            label: "Catálogo y Pedidos",
+            tabs: [
+              ["catalog", "Productos y Variantes"],
+              ["inventory", "Inventario"],
+              ["orders", "Pedidos y Leads"],
+              ["refunds", "Devoluciones"],
+            ],
+          },
+          {
+            id: "marketing",
+            label: "Marketing y Ventas",
+            tabs: [
+              ["promotions", "Promociones y Cupones"],
+              ["flash_sales", "Ofertas Flash"],
+              ["upsell", "Upsell"],
+              ["abandoned", "Carritos abandonados"],
+              ["reviews", "Reseñas"],
+            ],
+          },
+        ];
+        const activeGroup =
+          GROUPS.find((g) => g.tabs.some(([id]) => id === tab)) || GROUPS[0];
+
+        return (
+          <div className="rounded-xl border border-sandBorder bg-white p-3 sm:p-4 space-y-3 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sandBorder pb-3">
+              <div className="flex flex-wrap gap-2" role="tablist" aria-label="Categorías del panel">
+                {GROUPS.map((g) => {
+                  const isActive = g.id === activeGroup.id;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => setTab(g.tabs[0][0])}
+                      className={`min-h-[40px] px-4 rounded-lg text-sm font-semibold transition-colors ${
+                        isActive
+                          ? "bg-ink text-white"
+                          : "bg-ivory text-inkMuted border border-sandBorder hover:bg-sand hover:text-ink"
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminMode("setup")}
+                className="min-h-[36px] rounded-md border border-gold px-3 text-xs font-semibold text-goldDark hover:bg-sand"
+              >
+                Ir a Marca, Fuentes, Importación e IA →
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={`Secciones de ${activeGroup.label}`}>
+              {activeGroup.tabs.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === id}
+                  onClick={() => setTab(id)}
+                  className={`min-h-[36px] px-3.5 rounded-md text-xs sm:text-sm font-medium transition-colors ${
+                    tab === id
+                      ? "bg-gold text-white"
+                      : "bg-sand/50 text-ink hover:bg-sand"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {loading && (
         <p className="text-sm text-inkMuted" role="status">
@@ -1240,6 +1354,7 @@ export default function AdminDashboardPage() {
       {/* Pestaña Catálogo */}
       {!loading && !error && data && tab === "catalog" && (
         <div className="space-y-6">
+          <BulkCatalogUploader />
           {/* Modal fijo de Edición Descripción y SEO On-Page (disponible para TODOS los productos) */}
           {editingDescProduct && (
             <div
@@ -1321,7 +1436,7 @@ export default function AdminDashboardPage() {
                       <input
                         id="edit-seo-title"
                         type="text"
-                        placeholder="Ej: Pulsera 7 Chakras Piedra Natural | Aura Jewelry Colombia"
+                        placeholder="Ej: Nombre del producto | Tu tienda"
                         value={seoTitleDraft}
                         onChange={(e) => setSeoTitleDraft(e.target.value)}
                         className="aura-input"
@@ -1357,7 +1472,7 @@ export default function AdminDashboardPage() {
                         aurajewelry.co/productos/{editingDescProduct.handle}
                       </p>
                       <p className="text-base font-semibold text-blue-900 leading-snug">
-                        {seoTitleDraft.trim() || `${titleDraft || editingDescProduct.title} | Aura Jewelry Colombia`}
+                        {seoTitleDraft.trim() || `${titleDraft || editingDescProduct.title} | ${brandDraft.brand_name || "Tu tienda"}`}
                       </p>
                       <p className="text-xs text-inkMuted leading-relaxed">
                         {seoDescDraft.trim() || descDraft.trim() || "Agrega una meta description para controlar el resumen visible cuando compartan este producto."}
@@ -1740,10 +1855,10 @@ export default function AdminDashboardPage() {
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-ivory border-b border-sandBorder text-xs text-inkMuted">
-                  <th className="p-3 font-semibold">Pieza y descripción</th>
+                  <th className="p-3 font-semibold">Producto y descripción</th>
                   <th className="p-3 font-semibold">SKU / Variante</th>
-                  <th className="p-3 font-semibold">Precio COP (Demo)</th>
-                  <th className="p-3 font-semibold">Inventario simulado</th>
+                  <th className="p-3 font-semibold">Precio COP</th>
+                  <th className="p-3 font-semibold">Inventario</th>
                   <th className="p-3 font-semibold">URL imagen principal</th>
                   <th className="p-3 font-semibold">Acciones</th>
                 </tr>
@@ -1851,7 +1966,7 @@ export default function AdminDashboardPage() {
                               onClick={() => handleOpenVariantModal(p)}
                               className="min-h-[44px] px-3 rounded-md border border-gold bg-white text-xs font-semibold text-goldDark hover:bg-sand whitespace-nowrap"
                             >
-                              Tallas y Colores
+                              Variantes
                             </button>
                           </div>
                         </td>
@@ -2306,7 +2421,7 @@ export default function AdminDashboardPage() {
           {abandonedCarts.length === 0 ? (
             <div className="bg-white border border-sandBorder rounded-lg p-8 text-center space-y-3">
               <p className="text-sm text-inkMuted">
-                No hay carritos abandonados pendientes en este momento. Agrega una pieza en la tienda sin pagar o haz clic en &ldquo;Simular carrito abandonado&rdquo;.
+                No hay carritos abandonados pendientes en este momento. Agrega un producto en la tienda sin pagar o haz clic en &ldquo;Simular carrito abandonado&rdquo;.
               </p>
             </div>
           ) : (
@@ -3184,7 +3299,7 @@ export default function AdminDashboardPage() {
                     alt="Preview logo"
                     className="w-6 h-6 rounded object-contain"
                   />
-                  <span>{brandDraft.brand_name || "Aura Jewelry"}</span>
+                  <span>{brandDraft.brand_name || "Tu tienda"}</span>
                 </span>
                 <span
                   className="px-2.5 py-1 rounded text-xs font-semibold"
@@ -3207,7 +3322,7 @@ export default function AdminDashboardPage() {
                   Paleta: {brandDraft.preset_name}
                 </span>
                 <p className="font-serif text-2xl font-semibold leading-tight">
-                  Joyería contemporánea para destacar
+                  Productos destacados para tu tienda
                 </p>
                 <p
                   className="text-xs"
@@ -3327,6 +3442,8 @@ export default function AdminDashboardPage() {
             )}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

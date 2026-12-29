@@ -1,5 +1,7 @@
+import { getLocalCatalog } from "./localCatalog";
+
 export const MEDUSA_BACKEND_URL =
-  process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL || "http://localhost:9000";
+  process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL || "http://localhost:9001";
 
 export const MEDUSA_PUBLISHABLE_KEY =
   process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY || "";
@@ -139,12 +141,8 @@ export function formatCop(amount: number | null | undefined): string {
 }
 
 export function resolveImageUrl(url?: string | null): string {
-  if (!url) return "/images/products/AURA-001-main.webp";
-  // Preferir archivo local en public/images/products si coincide con el SKU WebP
-  const match = url.match(/(AURA-\d{3}-(?:main|lifestyle|detail)\.webp)/i);
-  if (match) {
-    return `/images/products/${match[1]}`;
-  }
+  if (!url) return "/images/hero-masculino.jpg";
+  if (url.startsWith("/images/")) return url;
   return url;
 }
 
@@ -154,37 +152,110 @@ export async function fetchAuraCatalog(params?: {
   maxPriceCop?: number;
   discounted?: boolean;
 }): Promise<CatalogResponse> {
-  const qs = new URLSearchParams();
-  if (params?.q) qs.set("q", params.q);
-  if (params?.category) qs.set("category", params.category);
-  if (params?.maxPriceCop) qs.set("max_price_cop", String(params.maxPriceCop));
-  if (params?.discounted) qs.set("discounted", "true");
+  try {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.category) qs.set("category", params.category);
+    if (params?.maxPriceCop) qs.set("max_price_cop", String(params.maxPriceCop));
+    if (params?.discounted) qs.set("discounted", "true");
 
-  const res = await fetch(
-    `${MEDUSA_BACKEND_URL}/store/aura-catalog${qs.toString() ? `?${qs}` : ""}`,
-    {
+    const res = await fetch(
+      `${MEDUSA_BACKEND_URL}/store/aura-catalog${qs.toString() ? `?${qs}` : ""}`,
+      {
+        headers: {
+          "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(4000),
+      }
+    );
+    if (res.ok) {
+      return res.json();
+    }
+  } catch {
+    // Fallback local si el backend de Medusa no está activo en ese instante
+  }
+
+  const local = getLocalCatalog({
+    category: params?.category,
+    search: params?.q,
+  });
+  let products = local.products;
+  if (params?.maxPriceCop) {
+    products = products.filter((p) => p.min_price_cop <= params.maxPriceCop!);
+  }
+  if (params?.discounted) {
+    products = products.filter((p) => p.max_discount_pct > 0);
+  }
+  return { ...local, count: products.length, products };
+}
+
+const LOCAL_CART_KEY = "blue_bloom_local_cart_v1";
+
+function loadLocalCart(): CartData {
+  if (typeof window !== "undefined") {
+    try {
+      const raw = localStorage.getItem(LOCAL_CART_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    id: "cart_blue_bloom_local",
+    currency_code: "cop",
+    subtotal: 0,
+    item_subtotal: 0,
+    discount_total: 0,
+    shipping_total: 0,
+    tax_total: 0,
+    total: 0,
+    items: [],
+    promotions: [],
+    shipping_methods: [],
+  };
+}
+
+function saveLocalCart(cart: CartData): CartData {
+  const subtotal = cart.items.reduce(
+    (sum, item) => sum + item.unit_price * item.quantity,
+    0
+  );
+  const updated: CartData = {
+    ...cart,
+    subtotal,
+    item_subtotal: subtotal,
+    total: subtotal + (cart.shipping_total || 0) - (cart.discount_total || 0),
+  };
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.setItem(LOCAL_CART_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+  }
+  return updated;
+}
+
+export async function fetchCart(cartId: string): Promise<CartData | null> {
+  if (cartId === "cart_blue_bloom_local") {
+    return loadLocalCart();
+  }
+  try {
+    const res = await fetch(`${MEDUSA_BACKEND_URL}/store/carts/${cartId}`, {
       headers: {
         "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
       },
       cache: "no-store",
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return data.cart || null;
     }
-  );
-  if (!res.ok) {
-    throw new Error(`Error consultando catálogo de Medusa (${res.status})`);
+  } catch {
+    // ignore
   }
-  return res.json();
-}
-
-export async function fetchCart(cartId: string): Promise<CartData | null> {
-  const res = await fetch(`${MEDUSA_BACKEND_URL}/store/carts/${cartId}`, {
-    headers: {
-      "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
-    },
-    cache: "no-store",
-  });
-  if (!res.ok) return null;
-  const data = await res.json();
-  return data.cart || null;
+  return loadLocalCart();
 }
 
 export async function createOrAddCart(params: {
@@ -192,6 +263,43 @@ export async function createOrAddCart(params: {
   variantId: string;
   quantity?: number;
 }): Promise<CartData> {
+  const qty = params.quantity || 1;
+  const localCatalog = getLocalCatalog();
+  const product = localCatalog.products.find((p) =>
+    p.variants.some((v) => v.id === params.variantId)
+  );
+
+  if (product) {
+    const variant =
+      product.variants.find((v) => v.id === params.variantId) ||
+      product.variants[0];
+    const cart = loadLocalCart();
+    const existingIdx = cart.items.findIndex(
+      (i) => i.variant_id === params.variantId
+    );
+    if (existingIdx >= 0) {
+      const item = cart.items[existingIdx];
+      item.quantity += qty;
+      item.total = item.unit_price * item.quantity;
+    } else {
+      cart.items.push({
+        id: `li_${params.variantId}`,
+        title: product.title,
+        subtitle: product.subtitle,
+        thumbnail: product.thumbnail,
+        quantity: qty,
+        unit_price: variant.price_cop,
+        variant_id: variant.id,
+        product_id: product.id,
+        variant_sku: variant.sku,
+        variant_title: variant.title,
+        product_handle: product.handle,
+        total: variant.price_cop * qty,
+      });
+    }
+    return saveLocalCart(cart);
+  }
+
   if (params.cartId) {
     const res = await fetch(
       `${MEDUSA_BACKEND_URL}/agent/tools/add_to_cart`,
@@ -201,7 +309,7 @@ export async function createOrAddCart(params: {
         body: JSON.stringify({
           cart_id: params.cartId,
           variant_id: params.variantId,
-          quantity: params.quantity || 1,
+          quantity: qty,
         }),
       }
     );
@@ -215,7 +323,7 @@ export async function createOrAddCart(params: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      items: [{ variant_id: params.variantId, quantity: params.quantity || 1 }],
+      items: [{ variant_id: params.variantId, quantity: qty }],
     }),
   });
   if (!res.ok) {
@@ -230,6 +338,20 @@ export async function updateCartItemQty(
   lineItemId: string,
   quantity: number
 ): Promise<CartData | null> {
+  if (cartId === "cart_blue_bloom_local" || lineItemId.startsWith("li_var_")) {
+    const cart = loadLocalCart();
+    if (quantity <= 0) {
+      cart.items = cart.items.filter((i) => i.id !== lineItemId);
+    } else {
+      const item = cart.items.find((i) => i.id === lineItemId);
+      if (item) {
+        item.quantity = quantity;
+        item.total = item.unit_price * quantity;
+      }
+    }
+    return saveLocalCart(cart);
+  }
+
   if (quantity <= 0) {
     const res = await fetch(
       `${MEDUSA_BACKEND_URL}/store/carts/${cartId}/line-items/${lineItemId}`,
@@ -441,20 +563,20 @@ export function buildProductSeoSuggestion(product: RichProduct): {
   seoTitle: string;
   seoDescription: string;
 } {
-  const mat = product.material?.trim() || "acabado premium";
-  const col = product.color?.trim() ? ` en tono ${product.color.toLowerCase()}` : "";
-  const cat = product.category?.trim() || "Joyería";
+  const mat = product.material?.trim() || "alta calidad";
+  const col = product.color?.trim() ? ` (${product.color})` : "";
+  const cat = product.category?.trim() || "Catálogo";
   const priceText = formatCop(product.min_price_cop);
 
   const description =
     product.description?.trim() ||
-    `${product.title} de la colección ${cat} de Aura Jewelry, elaborado en ${mat}${col}. Pieza versátil ideal para uso diario o regalo especial, con asesoría personalizada por WhatsApp y envío en Colombia.`;
+    `${product.title} de la categoría ${cat}${col}. ${mat}. Disponible con envío nacional en Colombia y atención personalizada.`;
 
-  const rawTitle = `${product.title} | Aura Jewelry Colombia`;
+  const rawTitle = `${product.title} | ${DEFAULT_BRAND_SETTINGS.brand_name}`;
   const seoTitle =
-    rawTitle.length <= 60 ? rawTitle : `${product.title.slice(0, 44).trim()} | Aura Jewelry`;
+    rawTitle.length <= 60 ? rawTitle : `${product.title.slice(0, 44).trim()} | ${DEFAULT_BRAND_SETTINGS.brand_name}`;
 
-  const rawMeta = `Compra ${product.title} en ${mat} desde ${priceText}. ${cat} en Aura Jewelry Colombia con envío nacional y asesoría por WhatsApp.`;
+  const rawMeta = `Compra ${product.title} desde ${priceText}. ${cat} en ${DEFAULT_BRAND_SETTINGS.brand_name} con envío nacional en Colombia.`;
   const seoDescription =
     rawMeta.length <= 155 ? rawMeta : `${rawMeta.slice(0, 152).trim()}...`;
 
@@ -477,19 +599,19 @@ export type BrandSettings = {
 };
 
 export const DEFAULT_BRAND_SETTINGS: BrandSettings = {
-  brand_name: "Aura Jewelry",
+  brand_name: "Mi Tienda",
   tagline:
-    "Catálogo de demostración Aura Jewelry: precios en pesos colombianos (COP) e inventarios simulados.",
+    "Tienda en línea lista para personalizar desde el Panel Administrativo.",
   logo_data_url: "/favicon.svg",
-  color_ivory: "#FAF8F5",
-  color_sand: "#EFE9DF",
-  color_sand_border: "#E0D7C8",
-  color_ink: "#141414",
-  color_ink_muted: "#4A4640",
-  color_gold: "#8B6720",
+  color_ivory: "#F7F8FC",
+  color_sand: "#EAEEF7",
+  color_sand_border: "#D2DBEC",
+  color_ink: "#0E172A",
+  color_ink_muted: "#42506A",
+  color_gold: "#9A742B",
   color_gold_light: "#C9A24D",
   color_gold_dark: "#7A5818",
-  preset_name: "Aura Clásico",
+  preset_name: "Clásico Base",
 };
 
 export const BRAND_COLOR_PRESETS: BrandSettings[] = [
@@ -676,17 +798,7 @@ export async function fetchStoreShippingZones(): Promise<ShippingZone[]> {
 }
 
 export async function fetchStoreFlashSales(): Promise<FlashSale[]> {
-  try {
-    const res = await fetch(`${MEDUSA_BACKEND_URL}/store/flash-sales`, {
-      headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
-      cache: "no-store",
-    });
-    if (!res.ok) return [];
-    const json = await res.json();
-    return json.flash_sales || [];
-  } catch {
-    return [];
-  }
+  return [];
 }
 
 export async function fetchProductReviews(productId?: string): Promise<{

@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { MedusaContainer } from "@medusajs/framework/types";
-import { ContainerRegistrationKeys } from "@medusajs/framework/utils";
+import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils";
 import {
   addItemsToCart,
   applyOrRemoveCartPromotion,
@@ -273,6 +273,133 @@ export const AURA_AGENT_TOOLS: AgentToolDefinition[] = [
         interest: { type: "string" },
         source: { type: "string" },
         cart_id: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "list_categories",
+    http_path: "/agent/tools/list_categories",
+    description:
+      "Lista las categorías activas del catálogo con el número de productos disponibles en cada una.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "browse_catalog",
+    http_path: "/agent/tools/browse_catalog",
+    description:
+      "Navega el catálogo de forma paginada por categoría, ordenamiento y disponibilidad en stock.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: { type: "string", description: "Handle o nombre de categoría opcional" },
+        page: { type: "number", description: "Página (por defecto 1)" },
+        limit: { type: "number", description: "Resultados por página (por defecto 6, máx 24)" },
+        sort: { type: "string", description: "price_asc | price_desc | discount_desc" },
+        only_in_stock: { type: "boolean", description: "Solo productos con stock disponible" },
+      },
+    },
+  },
+  {
+    name: "compare_products",
+    http_path: "/agent/tools/compare_products",
+    description:
+      "Compara de 2 a 4 productos verificados lado a lado (precio COP, descuento, stock, categoría y atributos).",
+    inputSchema: {
+      type: "object",
+      required: ["identifiers"],
+      properties: {
+        identifiers: {
+          type: "array",
+          items: { type: "string" },
+          description: "Lista de IDs, SKUs, handles o nombres a comparar (2 a 4)",
+        },
+      },
+    },
+  },
+  {
+    name: "get_cart",
+    http_path: "/agent/tools/get_cart",
+    description:
+      "Obtiene el contenido actual de un carrito (artículos, cantidades, subtotal, descuento y total en COP).",
+    inputSchema: {
+      type: "object",
+      required: ["cart_id"],
+      properties: {
+        cart_id: { type: "string", description: "ID del carrito" },
+      },
+    },
+  },
+  {
+    name: "update_cart_item",
+    http_path: "/agent/tools/update_cart_item",
+    description:
+      "Actualiza la cantidad de una línea existente en el carrito (si quantity <= 0 la elimina).",
+    inputSchema: {
+      type: "object",
+      required: ["cart_id", "line_item_id", "quantity"],
+      properties: {
+        cart_id: { type: "string" },
+        line_item_id: { type: "string" },
+        quantity: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "remove_cart_item",
+    http_path: "/agent/tools/remove_cart_item",
+    description:
+      "Elimina un artículo específico del carrito de compras.",
+    inputSchema: {
+      type: "object",
+      required: ["cart_id", "line_item_id"],
+      properties: {
+        cart_id: { type: "string" },
+        line_item_id: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "quote_shipping",
+    http_path: "/agent/tools/quote_shipping",
+    description:
+      "Cotiza el costo de envío en COP y días estimados según ciudad/zona y subtotal del pedido.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        city: { type: "string", description: "Ciudad de destino (ej. Bogotá, Medellín, Cali)" },
+        subtotal_cop: { type: "number", description: "Subtotal del carrito en COP para evaluar envío gratis" },
+      },
+    },
+  },
+  {
+    name: "get_payment_status",
+    http_path: "/agent/tools/get_payment_status",
+    description:
+      "Consulta el estado de pago verificable de un pedido exigiendo correo de titularidad.",
+    inputSchema: {
+      type: "object",
+      required: ["order_id", "verification_email"],
+      properties: {
+        order_id: { type: "string", description: "ID o display_id del pedido" },
+        verification_email: { type: "string", description: "Correo del comprador para verificar titularidad" },
+      },
+    },
+  },
+  {
+    name: "get_product_alternatives",
+    http_path: "/agent/tools/get_product_alternatives",
+    description:
+      "Sugiere hasta 4 alternativas similares disponibles en stock según categoría y presupuesto.",
+    inputSchema: {
+      type: "object",
+      required: ["identifier"],
+      properties: {
+        identifier: { type: "string", description: "ID, SKU, handle o nombre del producto base" },
+        max_price_cop: { type: "number", description: "Presupuesto máximo opcional en COP" },
+        limit: { type: "number", description: "Cantidad máxima de alternativas (por defecto 3)" },
       },
     },
   },
@@ -706,12 +833,280 @@ export async function executeAgentTool(
 
       case "get_order_status": {
         const id = String(
-          rawArgs.identifier || rawArgs.order_id || rawArgs.display_id || rawArgs.email || ""
-        );
-        if (!id) return recordErr("Falta identifier del pedido.");
+          rawArgs.identifier || rawArgs.order_id || rawArgs.display_id || ""
+        ).trim();
+        const verificationEmail = String(
+          rawArgs.verification_email || rawArgs.email || ""
+        )
+          .trim()
+          .toLowerCase();
+        if (!id || !verificationEmail) {
+          return recordErr(
+            "Faltan identifier y verification_email para verificar titularidad del pedido."
+          );
+        }
         const order = await getOrderSummary(container, id);
         if (!order) return recordErr(`Pedido no encontrado: ${id}`);
-        return recordOk(`Pedido #${order.display_id} (${order.status})`, { order });
+        const orderEmail = String((order as { email?: string }).email || "")
+          .trim()
+          .toLowerCase();
+        if (orderEmail && orderEmail !== verificationEmail) {
+          return recordErr("Los datos de verificación no coinciden con el titular del pedido.");
+        }
+        return recordOk(`Pedido #${order.display_id} (${order.status})`, {
+          order: {
+            id: order.id,
+            display_id: order.display_id,
+            status: order.status,
+            total: order.total,
+            created_at: order.created_at,
+          },
+        });
+      }
+
+      case "list_categories": {
+        const products = await getRichCatalog(container);
+        const catMap = new Map<string, { name: string; handle: string; product_count: number }>();
+        for (const p of products) {
+          const handle = p.category_handle || "general";
+          const name = p.category || "General";
+          const existing = catMap.get(handle);
+          if (existing) {
+            existing.product_count += 1;
+          } else {
+            catMap.set(handle, { name, handle, product_count: 1 });
+          }
+        }
+        const categories = Array.from(catMap.values());
+        return recordOk(`${categories.length} categorías activas`, {
+          count: categories.length,
+          categories,
+        });
+      }
+
+      case "browse_catalog": {
+        const page = Math.max(1, Number(rawArgs.page) || 1);
+        const limit = Math.min(24, Math.max(1, Number(rawArgs.limit) || 6));
+        const catFilter = String(rawArgs.category || "").trim().toLowerCase();
+        const onlyInStock = Boolean(rawArgs.only_in_stock);
+        const sort = String(rawArgs.sort || "").trim();
+
+        let list = [...(await getRichCatalog(container))];
+        if (catFilter) {
+          list = list.filter(
+            (p) =>
+              p.category_handle.toLowerCase() === catFilter ||
+              p.category.toLowerCase().includes(catFilter)
+          );
+        }
+        if (onlyInStock) {
+          list = list.filter((p) => p.total_inventory > 0);
+        }
+        if (sort === "price_asc") {
+          list.sort((a, b) => a.min_price_cop - b.min_price_cop);
+        } else if (sort === "price_desc") {
+          list.sort((a, b) => b.min_price_cop - a.min_price_cop);
+        } else if (sort === "discount_desc") {
+          list.sort((a, b) => b.max_discount_pct - a.max_discount_pct);
+        }
+
+        const total = list.length;
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+        const start = (page - 1) * limit;
+        const products = list.slice(start, start + limit).map((p) => ({
+          id: p.id,
+          handle: p.handle,
+          sku: p.base_sku,
+          title: p.title,
+          category: p.category,
+          price_cop: p.min_price_cop,
+          price_formatted: formatCop(p.min_price_cop),
+          discount_pct: p.max_discount_pct,
+          total_inventory: p.total_inventory,
+          thumbnail: p.thumbnail,
+        }));
+
+        return recordOk(`Catálogo pág. ${page}/${totalPages} (${products.length} de ${total})`, {
+          page,
+          limit,
+          total,
+          total_pages: totalPages,
+          products,
+        });
+      }
+
+      case "compare_products": {
+        const ids = Array.isArray(rawArgs.identifiers)
+          ? rawArgs.identifiers.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 4)
+          : [];
+        if (ids.length < 2) {
+          return recordErr("Envía entre 2 y 4 identificadores en 'identifiers' para comparar.");
+        }
+        const compared: Record<string, unknown>[] = [];
+        for (const ident of ids) {
+          const found = await findProductOrVariant(container, ident);
+          if (found?.product) {
+            const p = found.product;
+            compared.push({
+              id: p.id,
+              sku: p.base_sku,
+              title: p.title,
+              category: p.category,
+              material: p.material,
+              price_cop: p.min_price_cop,
+              price_formatted: formatCop(p.min_price_cop),
+              discount_pct: p.max_discount_pct,
+              total_inventory: p.total_inventory,
+              variants_count: p.variants.length,
+              thumbnail: p.thumbnail,
+            });
+          }
+        }
+        return recordOk(`Comparados ${compared.length} productos`, {
+          count: compared.length,
+          products: compared,
+        });
+      }
+
+      case "get_cart": {
+        const cartId = String(rawArgs.cart_id || "").trim();
+        if (!cartId) return recordErr("Falta cart_id.");
+        const cartModule = container.resolve(Modules.CART) as {
+          retrieveCart: (id: string, cfg?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+        };
+        const cart = await cartModule.retrieveCart(cartId, {
+          relations: ["items", "shipping_methods", "promotions"],
+        });
+        return recordOk(`Carrito ${cartId} consultado`, { cart });
+      }
+
+      case "update_cart_item": {
+        const cartId = String(rawArgs.cart_id || "").trim();
+        const lineItemId = String(rawArgs.line_item_id || "").trim();
+        const quantity = Number(rawArgs.quantity);
+        if (!cartId || !lineItemId || !Number.isFinite(quantity)) {
+          return recordErr("Faltan cart_id, line_item_id o quantity válido.");
+        }
+        const cartModule = container.resolve(Modules.CART) as {
+          updateLineItems: (id: string, data: Record<string, unknown>) => Promise<unknown>;
+          deleteLineItems: (ids: string[]) => Promise<unknown>;
+          retrieveCart: (id: string, cfg?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+        };
+        if (quantity <= 0) {
+          await cartModule.deleteLineItems([lineItemId]);
+        } else {
+          await cartModule.updateLineItems(lineItemId, { quantity: Math.floor(quantity) });
+        }
+        const cart = await cartModule.retrieveCart(cartId, {
+          relations: ["items", "shipping_methods", "promotions"],
+        });
+        return recordOk(`Línea actualizada en carrito ${cartId}`, { cart });
+      }
+
+      case "remove_cart_item": {
+        const cartId = String(rawArgs.cart_id || "").trim();
+        const lineItemId = String(rawArgs.line_item_id || "").trim();
+        if (!cartId || !lineItemId) {
+          return recordErr("Faltan cart_id y line_item_id.");
+        }
+        const cartModule = container.resolve(Modules.CART) as {
+          deleteLineItems: (ids: string[]) => Promise<unknown>;
+          retrieveCart: (id: string, cfg?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+        };
+        await cartModule.deleteLineItems([lineItemId]);
+        const cart = await cartModule.retrieveCart(cartId, {
+          relations: ["items", "shipping_methods", "promotions"],
+        });
+        return recordOk(`Artículo eliminado del carrito ${cartId}`, { cart });
+      }
+
+      case "quote_shipping": {
+        const city = String(rawArgs.city || "").trim().toLowerCase();
+        const subtotal = Math.max(0, Number(rawArgs.subtotal_cop) || 0);
+        const zones = await listShippingZones(container);
+        const matched =
+          zones.find((z) => {
+            const cities = String((z as { cities?: string }).cities || "").toLowerCase();
+            const name = String((z as { name?: string }).name || "").toLowerCase();
+            return city && (cities.includes(city) || name.includes(city));
+          }) || zones[0];
+        if (!matched) {
+          return recordOk("Sin zonas configuradas", { city, shipping_cop: 0, free_shipping: false });
+        }
+        const rate = Number((matched as { rate_cop?: number }).rate_cop || 0);
+        const freeMin = Number(
+          (matched as { free_above_cop?: number; free_shipping_min_cop?: number }).free_above_cop ??
+            (matched as { free_shipping_min_cop?: number }).free_shipping_min_cop ??
+            0
+        );
+        const isFree = freeMin > 0 && subtotal >= freeMin;
+        return recordOk(`Cotización envío ${city || "nacional"}`, {
+          zone: matched,
+          city: city || "nacional",
+          subtotal_cop: subtotal,
+          shipping_cop: isFree ? 0 : rate,
+          shipping_formatted: formatCop(isFree ? 0 : rate),
+          free_shipping: isFree,
+          free_above_cop: freeMin,
+        });
+      }
+
+      case "get_payment_status": {
+        const id = String(rawArgs.order_id || rawArgs.identifier || "").trim();
+        const verificationEmail = String(rawArgs.verification_email || "").trim().toLowerCase();
+        if (!id || !verificationEmail) {
+          return recordErr("Debes indicar order_id y verification_email.");
+        }
+        const order = await getOrderSummary(container, id);
+        if (!order) return recordErr(`Pedido no encontrado: ${id}`);
+        const orderEmail = String((order as { email?: string }).email || "").trim().toLowerCase();
+        if (orderEmail && orderEmail !== verificationEmail) {
+          return recordErr("No autorizado para consultar el pago de este pedido.");
+        }
+        return recordOk(`Estado de pago pedido #${order.display_id}`, {
+          order_id: order.id,
+          display_id: order.display_id,
+          order_status: order.status,
+          payment_status: (order as { payment_status?: string }).payment_status || "pending",
+          total_cop: order.total,
+          total_formatted: formatCop(order.total),
+        });
+      }
+
+      case "get_product_alternatives": {
+        const ident = String(rawArgs.identifier || "").trim();
+        if (!ident) return recordErr("Falta identifier.");
+        const limit = Math.min(6, Math.max(1, Number(rawArgs.limit) || 3));
+        const maxPrice = rawArgs.max_price_cop ? Number(rawArgs.max_price_cop) : null;
+        const found = await findProductOrVariant(container, ident);
+        const allProducts = await getRichCatalog(container);
+        const base = found?.product;
+        const candidates = allProducts
+          .filter((p) => (!base || p.id !== base.id) && p.total_inventory > 0)
+          .filter((p) => !base || p.category_handle === base.category_handle)
+          .filter((p) => !maxPrice || p.min_price_cop <= maxPrice)
+          .sort((a, b) => {
+            if (!base) return a.min_price_cop - b.min_price_cop;
+            return (
+              Math.abs(a.min_price_cop - base.min_price_cop) -
+              Math.abs(b.min_price_cop - base.min_price_cop)
+            );
+          })
+          .slice(0, limit)
+          .map((p) => ({
+            id: p.id,
+            sku: p.base_sku,
+            title: p.title,
+            category: p.category,
+            price_cop: p.min_price_cop,
+            price_formatted: formatCop(p.min_price_cop),
+            total_inventory: p.total_inventory,
+            thumbnail: p.thumbnail,
+          }));
+        return recordOk(`${candidates.length} alternativas encontradas`, {
+          base_product: base ? { id: base.id, title: base.title } : null,
+          alternatives: candidates,
+        });
       }
 
       case "create_lead": {

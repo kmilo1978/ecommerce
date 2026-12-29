@@ -12,7 +12,7 @@ Repositorio limpio de comercio electrónico y ventas conversacionales construido
   - Promociones nativas creables desde el panel administrativo y ejecutables en el carrito (`createPromotionsWorkflow` / `updateCartPromotionsWorkflow`).
   - Motor de upsell inteligente según categoría y material del carrito (`GET /store/cart-upsell`).
   - Seguimiento y recuperación de carritos abandonados con enlace directo y mensaje personalizado para WhatsApp (`GET /admin-demo/abandoned-carts`, `POST /admin-demo/abandoned-carts/recover`).
-  - Capa de `10` herramientas HTTP en `snake_case` listas para **Lety.ai** (`/agent/tools/*` y `/agent/tools-schema`).
+  - Capa unificada de **`23` herramientas** HTTP/MCP en `snake_case` listas para **Lety.ai** (`/agent/tools/*`, `/agent/invoke`, `/agent/tools-schema`, `/agent/openapi.json` y `/mcp`).
 - **Tienda Next.js 15 (`storefront/`):**
   - Inicio, Catálogo filtrable, Categorías, Ficha de producto con **lupa óptica en vivo (`2.2x`) y visor modal hasta `3x`**, Carrito con cupones y upsell, Checkout de pruebas, Simulador de WhatsApp AI, Preguntas frecuentes y Panel Administrativo (`/admin`).
 

@@ -45,8 +45,8 @@ export function ProductCard({ product }: { product: RichProduct }) {
           )}
         </Link>
         {product.max_discount_pct > 0 && (
-          <span className="absolute top-3 left-3 px-2.5 py-1 rounded bg-goldLight text-ink text-xs font-bold pointer-events-none">
-            -{product.max_discount_pct}% Demo
+          <span className="absolute top-3 left-3 px-2.5 py-1 rounded bg-goldLight text-white text-xs font-bold pointer-events-none">
+            -{product.max_discount_pct}%
           </span>
         )}
         <button

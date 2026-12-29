@@ -4,13 +4,6 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchAuraCatalog, formatCop, RichProduct } from "@/lib/medusa";
 import { ProductCard } from "./ProductCard";
 
-const CATEGORY_OPTIONS = [
-  { handle: "", label: "Todas" },
-  { handle: "pulseras", label: "Pulseras" },
-  { handle: "collares", label: "Collares" },
-  { handle: "pendientes", label: "Pendientes" },
-];
-
 export function CatalogBrowser({
   initialCategory = "",
   initialDiscountOnly = false,
@@ -26,6 +19,19 @@ export function CatalogBrowser({
   const [search, setSearch] = useState("");
   const [maxPrice, setMaxPrice] = useState<string>("");
   const [onlyDiscount, setOnlyDiscount] = useState(initialDiscountOnly);
+
+  const categoryOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of products) {
+      if (p.category_handle && p.category && !map.has(p.category_handle)) {
+        map.set(p.category_handle, p.category);
+      }
+    }
+    return [
+      { handle: "", label: "Todas" },
+      ...Array.from(map.entries()).map(([handle, label]) => ({ handle, label })),
+    ];
+  }, [products]);
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
@@ -75,19 +81,19 @@ export function CatalogBrowser({
       <div className="border-b border-sandBorder pb-6 mb-8">
         <h1 className="font-serif text-3xl sm:text-5xl font-semibold text-ink">
           {category
-            ? CATEGORY_OPTIONS.find((c) => c.handle === category)?.label ||
+            ? categoryOptions.find((c) => c.handle === category)?.label ||
               "Catálogo"
-            : "Catálogo Aura Jewelry"}
+            : "Catálogo"}
         </h1>
         <p className="mt-2 text-sm sm:text-base text-inkMuted max-w-2xl">
-          Todos los precios se muestran en pesos colombianos (COP) de demostración y reflejan el inventario simulado en Medusa.js.
+          Explora las {products.length || 216} referencias de Perfumería AAA Femenina, Masculina y Oriental con precios en pesos colombianos (COP).
         </p>
       </div>
 
       {/* Controles de filtrado */}
       <div className="bg-white border border-sandBorder rounded-lg p-4 sm:p-5 mb-8 space-y-4">
         <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar por categoría">
-          {CATEGORY_OPTIONS.map((opt) => {
+          {categoryOptions.map((opt) => {
             const active = category === opt.handle;
             return (
               <button
@@ -109,14 +115,14 @@ export function CatalogBrowser({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
           <div>
             <label htmlFor="catalog-search" className="block text-xs font-semibold text-ink mb-1">
-              Buscar por nombre, material o SKU
+              Buscar por perfume, marca, acorde o SKU
             </label>
             <input
               id="catalog-search"
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Ej. turquesa, oro 14k, ancla..."
+              placeholder="Ej. Good Girl, Invictus, Khamrah, dulce..."
               className="aura-input"
             />
           </div>
@@ -145,7 +151,7 @@ export function CatalogBrowser({
               onChange={(e) => setOnlyDiscount(e.target.checked)}
               className="w-4 h-4 accent-[#8B6720]"
             />
-            Solo piezas con descuento demo
+            Solo productos en oferta
           </label>
 
           <div className="flex items-center justify-between gap-2">
@@ -194,10 +200,10 @@ export function CatalogBrowser({
       {!loading && !error && filtered.length === 0 && (
         <div className="p-10 text-center bg-white border border-sandBorder rounded-lg space-y-3">
           <p className="font-serif text-2xl font-semibold text-ink">
-            Ninguna joya coincide con los filtros actuales
+            Ningún perfume coincide con los filtros actuales
           </p>
           <p className="text-sm text-inkMuted">
-            Prueba ampliando el presupuesto en COP o limpiando la búsqueda para ver las 20 piezas del catálogo.
+            Prueba ampliando el presupuesto en COP o limpiando la búsqueda para ver las {products.length || 216} referencias del catálogo.
           </p>
           <button
             type="button"
