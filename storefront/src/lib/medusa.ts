@@ -1,7 +1,7 @@
 import { getLocalCatalog } from "./localCatalog";
 
 export const MEDUSA_BACKEND_URL =
-  process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL || "http://localhost:9000";
+  process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL || "http://localhost:9001";
 
 export const MEDUSA_PUBLISHABLE_KEY =
   process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY || "";
@@ -152,6 +152,30 @@ export async function fetchAuraCatalog(params?: {
   maxPriceCop?: number;
   discounted?: boolean;
 }): Promise<CatalogResponse> {
+  try {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.category) qs.set("category", params.category);
+    if (params?.maxPriceCop) qs.set("max_price_cop", String(params.maxPriceCop));
+    if (params?.discounted) qs.set("discounted", "true");
+
+    const res = await fetch(
+      `${MEDUSA_BACKEND_URL}/store/aura-catalog${qs.toString() ? `?${qs}` : ""}`,
+      {
+        headers: {
+          "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY,
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(4000),
+      }
+    );
+    if (res.ok) {
+      return res.json();
+    }
+  } catch {
+    // Fallback local si el backend de Medusa no está activo en ese instante
+  }
+
   const local = getLocalCatalog({
     category: params?.category,
     search: params?.q,

@@ -248,71 +248,101 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const localCatalog = getLocalCatalog();
-      const dynamicCategories = localCatalog.categories;
-      const products = localCatalog.products;
+      const [ovRes, prRes, abRes, upRes] = await Promise.all([
+        fetch("/api/admin-proxy/overview", { cache: "no-store" }),
+        fetch("/api/admin-proxy/promotions", { cache: "no-store" }),
+        fetch("/api/admin-proxy/abandoned-carts", { cache: "no-store" }),
+        fetch("/api/admin-proxy/upsell-rules", { cache: "no-store" }),
+      ]);
 
-      const json: OverviewData = {
-        metrics: {
-          products_count: products.length,
-          variants_count: products.reduce((acc, p) => acc + p.variants.length, 0),
-          simulated_stock_total: products.reduce((acc, p) => acc + p.total_inventory, 0),
-          orders_count: 0,
-          orders_total_cop: 0,
-          leads_count: 0,
-          conversations_turns: 0,
-        },
-        integrations: {
-          medusa_admin_url: "",
-          google_sheets_configured: false,
-          google_spreadsheet_id: null,
-          whatsapp_live_configured: false,
-          lety_tools_schema_url: "",
-        },
-        products,
-        orders: [],
-        leads: [],
-        conversations: [],
-      };
+      let products: RichProduct[] = [];
+      let json: OverviewData;
+
+      if (ovRes.ok) {
+        json = await ovRes.json();
+        products = json.products || [];
+      } else {
+        const localCatalog = getLocalCatalog();
+        products = localCatalog.products;
+        json = {
+          metrics: {
+            products_count: products.length,
+            variants_count: products.reduce((acc, p) => acc + p.variants.length, 0),
+            simulated_stock_total: products.reduce((acc, p) => acc + p.total_inventory, 0),
+            orders_count: 0,
+            orders_total_cop: 0,
+            leads_count: 0,
+            conversations_turns: 0,
+          },
+          integrations: {
+            medusa_admin_url: "",
+            google_sheets_configured: false,
+            google_spreadsheet_id: null,
+            whatsapp_live_configured: false,
+            lety_tools_schema_url: "",
+          },
+          products,
+          orders: [],
+          leads: [],
+          conversations: [],
+        };
+      }
       setData(json);
 
       // Cuentas neutrales (sin referencias de otro proyecto)
       setTeamAccounts([]);
 
-      // Reglas de Upsell dinámicas según las categorías reales del catálogo activo
-      const rulesList: UpsellRule[] = [
-        {
-          category_handle: "default",
-          category_name: "Por defecto (Todo el catálogo)",
-          mode: "auto",
-          selected_product_ids: [],
-          custom_reason: "",
-        },
-        ...dynamicCategories.map((c) => ({
-          category_handle: c.handle,
-          category_name: c.name,
-          mode: "auto" as const,
-          selected_product_ids: [],
-          custom_reason: "",
-        })),
-      ];
-      setUpsellRules(rulesList);
-      setUpsellCategories(
-        dynamicCategories.map((c) => ({ id: c.id, handle: c.handle, name: c.name }))
-      );
-      const desiredHandle = targetUpsellCat || activeUpsellCat;
-      const current =
-        rulesList.find((r) => r.category_handle === desiredHandle) ||
-        rulesList[0];
-      if (current) {
-        setUpsellModeDraft(current.mode);
-        setUpsellSelectedIds(current.selected_product_ids || []);
-        setUpsellReasonDraft(current.custom_reason || "");
+      if (prRes.ok) {
+        const pJson = await prRes.json();
+        setPromotions(pJson.promotions || []);
+      } else {
+        setPromotions([]);
       }
 
-      // Listas limpias sin datos viejos de otro proyecto
-      setPromotions([]);
-      setAbandonedCarts([]);
+      if (abRes.ok) {
+        const aJson = await abRes.json();
+        setAbandonedCarts(aJson.abandoned_carts || []);
+      } else {
+        setAbandonedCarts([]);
+      }
+
+      if (upRes.ok) {
+        const uJson = await upRes.json();
+        const rulesList: UpsellRule[] = uJson.rules || [];
+        setUpsellRules(rulesList);
+        setUpsellCategories(uJson.categories || []);
+        const desiredHandle = targetUpsellCat || activeUpsellCat;
+        const current =
+          rulesList.find((r) => r.category_handle === desiredHandle) ||
+          rulesList[0];
+        if (current) {
+          setUpsellModeDraft(current.mode);
+          setUpsellSelectedIds(current.selected_product_ids || []);
+          setUpsellReasonDraft(current.custom_reason || "");
+        }
+      } else {
+        const dynamicCategories = getLocalCatalog().categories;
+        const rulesList: UpsellRule[] = [
+          {
+            category_handle: "default",
+            category_name: "Por defecto (Todo el catálogo)",
+            mode: "auto",
+            selected_product_ids: [],
+            custom_reason: "",
+          },
+          ...dynamicCategories.map((c) => ({
+            category_handle: c.handle,
+            category_name: c.name,
+            mode: "auto" as const,
+            selected_product_ids: [],
+            custom_reason: "",
+          })),
+        ];
+        setUpsellRules(rulesList);
+        setUpsellCategories(
+          dynamicCategories.map((c) => ({ id: c.id, handle: c.handle, name: c.name }))
+        );
+      }
 
       const drafts: Record<
         string,
