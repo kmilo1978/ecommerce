@@ -29,9 +29,9 @@ export async function generateMetadata(): Promise<Metadata> {
   const isCustomLogo =
     Boolean(brand.logo_data_url) && brand.logo_data_url !== "/favicon.svg";
   return {
-    title: `${brand.brand_name || DEFAULT_BRAND_SETTINGS.brand_name} | Joyería y Accesorios (Demo WhatsApp Commerce AI)`,
+    title: `${brand.brand_name || DEFAULT_BRAND_SETTINGS.brand_name} | Catálogo Perfumería AAA`,
     description:
-      "Catálogo de demostración de joyería contemporánea conectado con Medusa.js, precios en pesos colombianos y asesor comercial conversacional.",
+      "Catálogo local de Perfumería AAA Blue Bloom: 216 fragancias Femenino, Masculino y Oriental con pago contraentrega, Addi, Sistecrédito y transferencia bancaria.",
     icons: isCustomLogo
       ? {
           icon: [{ url: brand.logo_data_url }],

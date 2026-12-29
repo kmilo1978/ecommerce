@@ -1,38 +1,45 @@
 import React from "react";
 import Link from "next/link";
-
-const FAQS = [
-  {
-    q: "¿Aura Jewelry vende piezas reales o es una tienda de demostración?",
-    a: "Aura Jewelry es una marca ficticia creada exclusivamente como demostración técnica de comercio conversacional. Los precios en pesos colombianos (COP) y las cantidades de inventario son datos simulados para probar el flujo completo.",
-  },
-  {
-    q: "¿Cómo se convierten los precios del catálogo a pesos colombianos (COP)?",
-    a: "El importador toma el archivo CSV de joyería de Shopify, conserva el precio de comparación cuando existe para calcular descuentos de prueba y multiplica los valores USD por una tasa configurable de demostración (DEMO_USD_TO_COP, por defecto 4.000 COP).",
-  },
-  {
-    q: "¿Los pagos en el checkout realizan algún cobro real?",
-    a: "No. El checkout de pruebas utiliza el proveedor nativo de simulación de Medusa.js (pp_system_default), generando pedidos reales en la base PostgreSQL local sin procesar tarjetas ni dinero real.",
-  },
-  {
-    q: "¿Cómo funciona la conexión entre el simulador de WhatsApp, Lety.ai y Medusa.js?",
-    a: "El backend expone una capa intermedia de herramientas HTTP (/agent/tools/*) alineada con las Custom HTTP Tools en snake_case de Lety.ai. Tanto el simulador web como un agente externo en Lety.ai consultan el inventario real, crean carritos, preparan enlaces de checkout y revisan estados de pedido directamente en Medusa.",
-  },
-  {
-    q: "¿Se puede administrar el catálogo desde Excel o Google Sheets?",
-    a: "Sí. El proyecto genera aura_jewelry_catalogo_demo.xlsx y aura_jewelry_catalogo_demo.csv con 15 columnas estandarizadas. Desde el Panel Admin puedes descargar versiones actualizadas, importar cambios por CSV o sincronizar con Google Sheets usando la API oficial cuando se carguen las credenciales.",
-  },
-];
+import { getLocalCatalog } from "@/lib/localCatalog";
 
 export default function FaqPage() {
+  const catalog = getLocalCatalog();
+  const totalCount = catalog.count;
+  const femCount = catalog.products.filter((p) => p.category_handle === "femenino").length;
+  const mascCount = catalog.products.filter((p) => p.category_handle === "masculino").length;
+  const oriCount = catalog.products.filter((p) => p.category_handle === "oriental").length;
+
+  const FAQS = [
+    {
+      q: "¿Qué referencias están disponibles en Blue Bloom Perfumería?",
+      a: `Actualmente contamos con ${totalCount} referencias de Perfumería AAA sincronizadas directamente desde el catálogo: ${femCount} femeninas, ${mascCount} masculinas y ${oriCount} orientales unisex.`,
+    },
+    {
+      q: "¿Qué métodos de pago aceptan?",
+      a: "Aceptamos Pago Contraentrega (pagas al recibir tu pedido), Cuotas con Addi (sin cuota inicial al 0% de interés si difieres a 3 cuotas), Cuotas con Sistecrédito (hasta 6 cuotas mensuales) y Transferencia bancaria a Bancolombia (Ahorros 325 0000 2817), Nequi (314 897 3507 / 314 874 3922) o Daviplata (305 376 5861).",
+    },
+    {
+      q: "¿Cómo sé a qué huele cada perfume?",
+      a: "Cada referencia en el catálogo incluye en su descripción los 3 acordes olfativos principales extraídos directamente del catálogo oficial de Blue Bloom (por ejemplo: Dulce, Floral blanco, Cálido y especiado).",
+    },
+    {
+      q: "¿En qué presentación vienen los perfumes?",
+      a: "La mayoría de las referencias vienen en presentación de 100 ML (algunas referencias femeninas o de diseñador vienen en 80 ML, 90 ML o 125 ML). El volumen exacto siempre se indica en el subtítulo y variante de cada producto.",
+    },
+    {
+      q: "¿Cómo puedo actualizar precios o agregar nuevos perfumes?",
+      a: "Desde el Panel Administrativo (/admin) puedes usar la herramienta de Subida masiva (Bulk Import) en formato CSV, Excel (.xlsx/.xls), Markdown (.md) o PDF (.pdf). Al actualizar el catálogo, las cantidades, categorías y esta página de preguntas frecuentes se sincronizan automáticamente.",
+    },
+  ];
+
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-8">
       <div className="border-b border-sandBorder pb-5">
         <h1 className="font-serif text-3xl sm:text-5xl font-semibold text-ink">
-          Preguntas frecuentes del demo
+          Preguntas frecuentes
         </h1>
         <p className="mt-2 text-sm sm:text-base text-inkMuted">
-          Detalles operativos sobre el catálogo, las conversiones a COP, el entorno de pagos de prueba y la integración conversacional.
+          Información sincronizada automáticamente con el catálogo de Blue Bloom Perfumería ({totalCount} referencias).
         </p>
       </div>
 
@@ -58,17 +65,17 @@ export default function FaqPage() {
       <div className="bg-sand border border-sandBorder rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-serif text-2xl font-semibold text-ink">
-            ¿Quieres comprobarlo en acción?
+            ¿Listo para elegir tu fragancia?
           </h2>
           <p className="text-sm text-inkMuted mt-1">
-            Abre el simulador comercial y realiza una consulta de catálogo o un pedido de prueba.
+            Explora el catálogo completo de Perfumería AAA Femenina, Masculina y Oriental.
           </p>
         </div>
         <Link
-          href="/whatsapp"
+          href="/catalogo"
           className="min-h-[44px] px-5 inline-flex items-center justify-center rounded-md bg-ink text-ivory text-sm font-semibold"
         >
-          Probar WhatsApp AI
+          Ver catálogo ({totalCount} perfumes)
         </Link>
       </div>
     </div>

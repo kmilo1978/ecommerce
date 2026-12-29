@@ -1,20 +1,58 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCart } from "./CartContext";
 import { useBrandTheme } from "./BrandThemeProvider";
+import { FloatingAiBubble } from "./FloatingAiBubble";
+import { FOOTER_LOGOS_KEY, FooterLogoItem } from "./FooterLogosCustomizer";
+import { getLocalCatalog } from "@/lib/localCatalog";
 
-const NAV_LINKS = [
+const STATIC_NAV_START = [
   { href: "/", label: "Inicio" },
   { href: "/catalogo", label: "Catálogo" },
-  { href: "/categorias/pulseras", label: "Pulseras" },
-  { href: "/categorias/collares", label: "Collares" },
-  { href: "/categorias/pendientes", label: "Pendientes" },
-  { href: "/whatsapp", label: "Asesor WhatsApp" },
+];
+const STATIC_NAV_END = [
   { href: "/faq", label: "Preguntas" },
-  { href: "/admin", label: "Panel Admin" },
+];
+
+const SOCIAL_ICON_SVGS: Record<string, React.ReactNode> = {
+  instagram: (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-none stroke-current" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+      <circle cx="12" cy="12" r="4.2" />
+      <circle cx="17.5" cy="6.5" r="0.8" fill="currentColor" stroke="none" />
+    </svg>
+  ),
+  facebook: (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current" aria-hidden="true">
+      <path d="M13.5 22v-8h2.7l.4-3h-3.1V9.1c0-.9.3-1.5 1.5-1.5h1.7V4.9c-.3 0-1.4-.1-2.6-.1-2.6 0-4.3 1.6-4.3 4.4V11H7v3h2.8v8h3.7Z" />
+    </svg>
+  ),
+  tiktok: (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current" aria-hidden="true">
+      <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1V9.01a6.27 6.27 0 0 0-.79-.05 6.34 6.34 0 0 0-6.34 6.34 6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.33-6.34V8.69a8.18 8.18 0 0 0 4.78 1.52V6.76a4.85 4.85 0 0 1-1.01-.07Z" />
+    </svg>
+  ),
+  whatsapp: (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current" aria-hidden="true">
+      <path d="M12.04 2a9.9 9.9 0 0 0-8.49 15l-1.3 4.76 4.88-1.28A9.9 9.9 0 1 0 12.04 2Zm5.78 14.12c-.24.68-1.42 1.3-1.95 1.38-.5.08-1.13.11-1.82-.11a16.5 16.5 0 0 1-1.66-.61 12.66 12.66 0 0 1-4.88-4.31c-.37-.5-.88-1.33-.88-2.53 0-1.2.63-1.79.85-2.03.22-.24.49-.3.65-.3h.47c.15 0 .35-.06.55.42.2.48.69 1.68.75 1.8.06.12.1.26.02.42-.08.16-.12.26-.24.4-.12.14-.25.31-.36.42-.12.12-.24.25-.1.49.14.24.62 1.02 1.33 1.65.91.81 1.68 1.06 1.92 1.18.24.12.38.1.52-.06.14-.16.6-.7.76-.94.16-.24.32-.2.54-.12.22.08 1.4.66 1.64.78.24.12.4.18.46.28.06.1.06.58-.18 1.26Z" />
+    </svg>
+  ),
+  youtube: (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current" aria-hidden="true">
+      <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.51A3.02 3.02 0 0 0 .5 6.2C0 8.08 0 12 0 12s0 3.92.5 5.8a3.02 3.02 0 0 0 2.12 2.14c1.88.51 9.38.51 9.38.51s7.5 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14c.5-1.88.5-5.8.5-5.8s0-3.92-.5-5.8ZM9.6 15.6V8.4l6.2 3.6-6.2 3.6Z" />
+    </svg>
+  ),
+};
+
+export const SOCIAL_DEFAULTS = [
+  { key: "instagram", label: "Instagram", url: "https://instagram.com/blue_bloom_perfums" },
+  { key: "facebook", label: "Facebook", url: "https://facebook.com" },
+  { key: "tiktok", label: "TikTok", url: "" },
+  { key: "whatsapp", label: "WhatsApp", url: "" },
+  { key: "youtube", label: "YouTube", url: "" },
 ];
 
 export function SiteShell({ children }: { children: React.ReactNode }) {
@@ -23,6 +61,61 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
   const { brand } = useBrandTheme();
   const mobileDialogRef = useRef<HTMLDialogElement>(null);
   const logoSrc = brand.logo_data_url || "/favicon.svg";
+  const [socials, setSocials] = useState(SOCIAL_DEFAULTS);
+  const [footerLogos, setFooterLogos] = useState<FooterLogoItem[]>([]);
+
+  useEffect(() => {
+    const loadLogos = () => {
+      try {
+        const raw = localStorage.getItem(FOOTER_LOGOS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setFooterLogos(parsed);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    loadLogos();
+    window.addEventListener("bb-footer-logos-updated", loadLogos);
+    return () => window.removeEventListener("bb-footer-logos-updated", loadLogos);
+  }, []);
+
+  useEffect(() => {
+    const loadSocials = () => {
+      try {
+        const raw = localStorage.getItem("blue_bloom_wizard_data_v1");
+        if (!raw) return;
+        const p = JSON.parse(raw);
+        setSocials([
+          { key: "instagram", label: "Instagram", url: p.socialInstagram ?? "https://instagram.com/blue_bloom_perfums" },
+          { key: "facebook", label: "Facebook", url: p.socialFacebook ?? "https://facebook.com" },
+          { key: "tiktok", label: "TikTok", url: p.socialTiktok ?? "" },
+          { key: "whatsapp", label: "WhatsApp", url: p.socialWhatsapp ?? "" },
+          { key: "youtube", label: "YouTube", url: p.socialYoutube ?? "" },
+        ]);
+      } catch {
+        // ignore
+      }
+    };
+    loadSocials();
+    window.addEventListener("bb-wizard-updated", loadSocials);
+    return () => window.removeEventListener("bb-wizard-updated", loadSocials);
+  }, []);
+
+  const catalog = getLocalCatalog();
+  const footerCategories = catalog.categories.map((c) => ({
+    ...c,
+    count: catalog.products.filter((p) => p.category_handle === c.handle).length,
+  }));
+  const NAV_LINKS = [
+    ...STATIC_NAV_START,
+    ...footerCategories.slice(0, 4).map((c) => ({
+      href: `/categorias/${c.handle}`,
+      label: c.name,
+    })),
+    ...STATIC_NAV_END,
+  ];
 
   const openMobileMenu = () => {
     mobileDialogRef.current?.showModal();
@@ -102,17 +195,11 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
 
           <div className="flex items-center gap-2">
             <Link
-              href="/whatsapp"
-              className="hidden sm:inline-flex min-h-[44px] items-center px-3.5 rounded-md border border-gold text-goldDark text-sm font-medium hover:bg-sand whitespace-nowrap"
-            >
-              Probar Chat AI
-            </Link>
-            <Link
               href="/carrito"
               className="min-w-[44px] min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-md bg-ink text-ivory text-sm font-medium hover:bg-inkMuted whitespace-nowrap"
             >
               <span>Carrito</span>
-              <span className="inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-goldLight text-ink text-xs font-bold">
+              <span className="inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-goldLight text-white text-xs font-bold">
                 {itemCount}
               </span>
             </Link>
@@ -139,7 +226,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
       >
         <div className="flex items-center justify-between pb-4 border-b border-sandBorder">
           <h1 id="mobile-menu-title" className="font-serif text-2xl font-semibold">
-            Aura Jewelry
+            Blue Bloom
           </h1>
           <button
             type="button"
@@ -195,11 +282,50 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
               <span>{brand.brand_name}</span>
             </p>
             <p className="mt-3 text-sm text-sand leading-relaxed">
-              Tienda de demostración de comercio conversacional construida sobre Medusa.js v2, Next.js y una capa de herramientas HTTP lista para Lety.ai y WhatsApp.
+              Blue Bloom Perfumería: la mejor calidad, el mejor servicio, al mejor precio. Catálogo AAA Femenino, Masculino y Oriental con pago contraentrega, Addi, Sistecrédito y transferencias.
             </p>
             <p className="mt-3 text-xs text-goldLight">
-              Marca ficticia de demostración. Los precios en COP y las existencias no representan oferta comercial real.
+              Síguenos en redes sociales
             </p>
+            <div className="mt-3 flex items-center gap-2.5">
+              {socials.map((soc) => {
+                const isActive = Boolean(soc.url);
+                return isActive ? (
+                  <a
+                    key={soc.key}
+                    href={soc.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={soc.label}
+                    title={soc.label}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-goldLight/40 bg-white/10 text-ivory hover:bg-goldLight hover:text-ink transition-colors"
+                  >
+                    {SOCIAL_ICON_SVGS[soc.key]}
+                  </a>
+                ) : (
+                  <Link
+                    key={soc.key}
+                    href="/admin"
+                    aria-label={`Configurar ${soc.label}`}
+                    title={`Configurar ${soc.label} en Panel Admin`}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-white/5 text-sand/60 hover:border-goldLight/40 hover:text-ivory transition-colors"
+                  >
+                    {SOCIAL_ICON_SVGS[soc.key]}
+                  </Link>
+                );
+              })}
+            </div>
+            <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-sand/80">
+              <Link href="/politicas" className="hover:text-ivory hover:underline">
+                Política de devoluciones y cambios
+              </Link>
+              <Link href="/politicas" className="hover:text-ivory hover:underline">
+                Política de privacidad
+              </Link>
+              <Link href="/politicas" className="hover:text-ivory hover:underline">
+                Términos y condiciones
+              </Link>
+            </div>
           </div>
 
           <div>
@@ -209,27 +335,19 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             <ul className="space-y-2 text-sm text-sand">
               <li>
                 <Link href="/catalogo" className="hover:underline">
-                  Catálogo completo (20 piezas)
+                  Catálogo completo ({catalog.count} productos)
                 </Link>
               </li>
-              <li>
-                <Link href="/categorias/pulseras" className="hover:underline">
-                  Pulseras
-                </Link>
-              </li>
-              <li>
-                <Link href="/categorias/collares" className="hover:underline">
-                  Collares y gargantillas
-                </Link>
-              </li>
-              <li>
-                <Link href="/categorias/pendientes" className="hover:underline">
-                  Pendientes
-                </Link>
-              </li>
+              {footerCategories.map((c) => (
+                <li key={c.handle}>
+                  <Link href={`/categorias/${c.handle}`} className="hover:underline">
+                    {c.name} ({c.count})
+                  </Link>
+                </li>
+              ))}
               <li>
                 <Link href="/faq" className="hover:underline">
-                  Preguntas frecuentes del demo
+                  Preguntas frecuentes
                 </Link>
               </li>
             </ul>
@@ -237,17 +355,12 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
 
           <div>
             <h2 className="text-sm font-semibold text-ivory mb-3">
-              Canales y gestión
+              Ayuda y gestión
             </h2>
             <ul className="space-y-2 text-sm text-sand">
               <li>
-                <Link href="/whatsapp" className="hover:underline">
-                  Simulador comercial por WhatsApp
-                </Link>
-              </li>
-              <li>
                 <Link href="/carrito" className="hover:underline">
-                  Carrito y checkout de pruebas
+                  Mi carrito
                 </Link>
               </li>
               <li>
@@ -256,23 +369,37 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                 </Link>
               </li>
               <li>
-                <Link href="/admin" className="hover:underline">
-                  Panel administrativo e importador CSV / Sheets
+                <Link href="/politicas" className="hover:underline">
+                  Políticas y garantías
                 </Link>
               </li>
               <li>
-                <a
-                  href="http://localhost:9000/app"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hover:underline"
-                >
-                  Medusa Admin Nativo (puerto 9000)
-                </a>
+                <Link href="/admin" className="hover:underline">
+                  Panel Administrativo
+                </Link>
               </li>
             </ul>
           </div>
         </div>
+        {footerLogos.length > 0 && (
+          <div className="border-t border-white/15 bg-black/15">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-center gap-4">
+              {footerLogos.map((logo) => (
+                <div
+                  key={logo.id}
+                  className="inline-flex items-center justify-center rounded-md bg-white px-3 py-1.5 shadow-sm"
+                  title={logo.name}
+                >
+                  <img
+                    src={logo.dataUrl}
+                    alt={logo.name}
+                    className="h-7 w-auto max-w-[110px] object-contain"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </footer>
 
       {/* Barra inferior fija solo en móvil con accesos principales */}
@@ -305,6 +432,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           Carrito ({itemCount})
         </Link>
       </nav>
+      <FloatingAiBubble />
     </div>
   );
 }

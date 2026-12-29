@@ -334,7 +334,7 @@ export function ProductDetailClient({
               {product.title}
             </h1>
             <p className="mt-3 text-base text-inkMuted leading-relaxed whitespace-pre-line">
-              {product.description || "Pieza de joyería contemporánea Aura Jewelry."}
+              {product.description || `${product.title} — ${product.category}.`}
             </p>
           </div>
 
@@ -535,7 +535,7 @@ export function ProductDetailClient({
 
           {reviews.length === 0 ? (
             <p className="text-sm text-inkMuted">
-              Sé la primera persona en calificar esta pieza de Aura Jewelry.
+              Sé la primera persona en calificar este producto.
             </p>
           ) : (
             <div className="space-y-3">
