@@ -54,7 +54,7 @@
 - [x] **SEC-04:** Exigir verificación de titularidad (`verification_email`) en `get_order_status` y devolver datos mínimos.
 - [ ] **SEC-05:** Proteger historial de simulador WhatsApp (`whatsapp-simulator`) y separarlo de producción.
 - [ ] **DATA-01 & PAY-01:** Eliminar precios/stock/direcciones ficticias automáticas en importador CSV y `prepareCheckoutForCart`.
-- [ ] **DOC-01:** Alinear README y OpenAPI con las herramientas reales (14 existentes + nuevas).
+- [x] **DOC-01:** Alinear README y OpenAPI con las herramientas reales (`23` herramientas: `14` existentes + `9` nuevas).
 - [ ] Levantar backend Medusa propio en puerto **`9001`** con PostgreSQL `blue_bloom` y conectar el storefront.
 
 ### Fase 2 — Importador inteligente de PDF con revisión humana (P0)
@@ -66,14 +66,14 @@
 - [ ] Publicación controlada en Medusa.js (`:9001` cuando esté activa la base PostgreSQL `blue_bloom`).
 
 ### Fase 3 — Integración real WhatsApp + Lety.ai (P0)
-- [ ] Agregar herramientas faltantes sobre el contrato común HTTP/MCP:
-  - `list_categories`
-  - `browse_catalog` (paginado)
-  - `compare_products`
-  - `get_cart`, `update_cart_item`, `remove_cart_item`
-  - `quote_shipping`
-  - `get_payment_status`
-  - `get_product_alternatives`
+- [x] Agregar las **9 herramientas faltantes** sobre el contrato común HTTP/MCP (`aura-mcp.ts` + `/agent/tools/*`):
+  - [x] `list_categories`
+  - [x] `browse_catalog` (paginado)
+  - [x] `compare_products`
+  - [x] `get_cart`, `update_cart_item`, `remove_cart_item`
+  - [x] `quote_shipping`
+  - [x] `get_payment_status`
+  - [x] `get_product_alternatives`
 - [ ] Configurar toolkit en Lety.ai con HTTPS + autenticación por tienda.
 - [ ] Conectar canal oficial de WhatsApp desde Lety.ai.
 - [ ] Validar compra completa de 6 etapas desde un número real de prueba (bienvenida → búsqueda → selección → carrito → pago/contraentrega → seguimiento).
