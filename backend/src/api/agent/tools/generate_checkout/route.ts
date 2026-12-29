@@ -1,5 +1,6 @@
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http";
 import { prepareCheckoutForCart } from "../../../../lib/aura-commerce";
+import { getAgentHubSettings } from "../../../../lib/aura-mcp";
 
 export async function POST(req: MedusaRequest, res: MedusaResponse) {
   const body = (req.body || {}) as {
@@ -24,6 +25,19 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
   }
 
   try {
+    // SEC-06: Unificar verificación de permiso allow_checkout_completion igual que en MCP
+    const shouldComplete = Boolean(body.complete_order);
+    if (shouldComplete) {
+      const hub = await getAgentHubSettings(req.scope);
+      if (!hub?.allow_checkout_completion) {
+        return res.status(403).json({
+          ok: false,
+          message:
+            "El cierre automático de pedidos por agente está deshabilitado (allow_checkout_completion=false).",
+        });
+      }
+    }
+
     const result = await prepareCheckoutForCart(req.scope, {
       cartId: body.cart_id,
       email: body.email,
@@ -33,7 +47,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
       address1: body.address_1,
       city: body.city,
       shippingOptionId: body.shipping_option_id,
-      completeOrder: Boolean(body.complete_order),
+      completeOrder: shouldComplete,
       paymentMode: body.payment_mode,
       advancePercent: body.advance_percent,
       gatewayUsed: body.gateway_used,

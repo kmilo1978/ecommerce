@@ -120,7 +120,7 @@ export default function HomePage() {
                     alt="Catálogo Femenino Perfumería AAA Blue Bloom"
                     width={895}
                     height={1266}
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-cover object-center"
                   />
                 </div>
                 <div className="bg-sand border border-sandBorder rounded-lg p-3.5">

@@ -8,6 +8,7 @@ import { FontCustomizer } from "./FontCustomizer";
 import { AiBubbleCustomizer } from "./AiBubbleCustomizer";
 import { ComposioIntegrationCard } from "./ComposioIntegrationCard";
 import { FooterLogosCustomizer } from "./FooterLogosCustomizer";
+import { SubdomainAccountsCard } from "./SubdomainAccountsCard";
 
 const WIZARD_STORE_KEY = "blue_bloom_wizard_data_v1";
 
@@ -183,6 +184,7 @@ export function AdminReadinessSummary() {
       {/* Contenido editable del paso actual */}
       <div className="mt-4 rounded-lg border border-sandBorder bg-ivory p-4 space-y-4">
         {stepIdx === 0 && (
+          <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-3">
               <div>
@@ -251,6 +253,8 @@ export function AdminReadinessSummary() {
                 </label>
               </div>
             </div>
+          </div>
+          <SubdomainAccountsCard />
           </div>
         )}
 

@@ -774,17 +774,7 @@ export async function fetchStoreShippingZones(): Promise<ShippingZone[]> {
 }
 
 export async function fetchStoreFlashSales(): Promise<FlashSale[]> {
-  try {
-    const res = await fetch(`${MEDUSA_BACKEND_URL}/store/flash-sales`, {
-      headers: { "x-publishable-api-key": MEDUSA_PUBLISHABLE_KEY },
-      cache: "no-store",
-    });
-    if (!res.ok) return [];
-    const json = await res.json();
-    return json.flash_sales || [];
-  } catch {
-    return [];
-  }
+  return [];
 }
 
 export async function fetchProductReviews(productId?: string): Promise<{

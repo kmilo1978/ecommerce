@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { mkdir, readFile, writeFile } from "fs/promises";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import path from "path";
+
+const execFileAsync = promisify(execFile);
+
+const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
+const ALLOWED_EXTS = new Set(["csv", "xlsx", "xls", "md", "txt", "pdf"]);
 
 type CatalogEntry = {
   id: string;
@@ -29,9 +36,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const ext = file.name.split(".").pop()?.toLowerCase() || "";
+    if (!ALLOWED_EXTS.has(ext)) {
+      return NextResponse.json(
+        { ok: false, message: `Tipo de archivo no permitido (.${ext}).` },
+        { status: 400 }
+      );
+    }
+
+    if (file.size > MAX_FILE_BYTES) {
+      return NextResponse.json(
+        { ok: false, message: "El archivo supera el límite máximo de 25 MB." },
+        { status: 400 }
+      );
+    }
+
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
 
+    const batchId = `batch_${Date.now()}`;
     const uploadsDir = path.join(process.cwd(), "..", "data", "uploads");
     await mkdir(uploadsDir, { recursive: true });
 
@@ -39,10 +62,52 @@ export async function POST(req: NextRequest) {
     const savedPath = path.join(uploadsDir, safeName);
     await writeFile(savedPath, buffer);
 
+    // 1. Flujo inteligente PDF -> extrae candidatos en borrador para revisión humana
+    if (ext === "pdf" || format === "pdf") {
+      const draftsDir = path.join(process.cwd(), "..", "data", "drafts");
+      await mkdir(draftsDir, { recursive: true });
+      const outJsonPath = path.join(draftsDir, `${batchId}.json`);
+      const outImgDir = path.join(process.cwd(), "public", "images", "imports", batchId);
+      const scriptPath = path.join(process.cwd(), "..", "scripts", "extract_generic_pdf.py");
+
+      try {
+        await execFileAsync("python", [scriptPath, savedPath, outJsonPath, outImgDir, batchId], {
+          timeout: 120000,
+        });
+        const rawDraft = await readFile(outJsonPath, "utf-8");
+        const parsedDraft = JSON.parse(rawDraft);
+        return NextResponse.json({
+          ok: true,
+          mode: "pdf_review",
+          filename: file.name,
+          format: "pdf",
+          batch_id: parsedDraft.batch_id,
+          file_hash: parsedDraft.file_hash,
+          total_pages: parsedDraft.total_pages,
+          images_extracted: parsedDraft.images_extracted,
+          count: parsedDraft.candidates_count,
+          candidates: parsedDraft.candidates || [],
+          message: `PDF analizado (${parsedDraft.total_pages} páginas, ${parsedDraft.candidates_count} candidatos en borrador, ${parsedDraft.images_extracted} imágenes). Revisa y aprueba antes de publicar.`,
+        });
+      } catch (pyErr) {
+        return NextResponse.json(
+          {
+            ok: false,
+            message:
+              pyErr instanceof Error
+                ? `PDF guardado, pero falló la extracción automática: ${pyErr.message}`
+                : "PDF guardado, pero no se pudo ejecutar el extractor Python.",
+          },
+          { status: 500 }
+        );
+      }
+    }
+
+    // 2. Flujo CSV -> actualiza precios/nombres existentes sin inventar datos
     let rowsDetected = 0;
     let updatedCount = 0;
 
-    if (format === "csv" || file.name.toLowerCase().endsWith(".csv")) {
+    if (format === "csv" || ext === "csv") {
       const text = buffer.toString("utf-8");
       const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
       if (lines.length >= 2) {
@@ -113,6 +178,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
+      mode: "csv_update",
       filename: file.name,
       format,
       count: rowsDetected,

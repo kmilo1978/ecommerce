@@ -133,7 +133,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           <span>{brand.tagline}</span>
           <Link
             href="/cuenta"
-            className="underline font-semibold text-goldLight hover:text-ivory whitespace-nowrap"
+            className="underline font-semibold text-white hover:text-sand whitespace-nowrap"
           >
             Mi Cuenta y Devoluciones
           </Link>
