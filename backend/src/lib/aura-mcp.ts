@@ -865,16 +865,19 @@ export async function executeAgentTool(
       }
 
       case "list_categories": {
-        const catalog = await getRichCatalog(container);
-        const categories = (catalog.categories || []).map((c) => ({
-          id: c.id,
-          name: c.name,
-          handle: c.handle,
-          description: c.description,
-          product_count: catalog.products.filter(
-            (p) => p.category_handle === c.handle
-          ).length,
-        }));
+        const products = await getRichCatalog(container);
+        const catMap = new Map<string, { name: string; handle: string; product_count: number }>();
+        for (const p of products) {
+          const handle = p.category_handle || "general";
+          const name = p.category || "General";
+          const existing = catMap.get(handle);
+          if (existing) {
+            existing.product_count += 1;
+          } else {
+            catMap.set(handle, { name, handle, product_count: 1 });
+          }
+        }
+        const categories = Array.from(catMap.values());
         return recordOk(`${categories.length} categorías activas`, {
           count: categories.length,
           categories,
@@ -888,8 +891,7 @@ export async function executeAgentTool(
         const onlyInStock = Boolean(rawArgs.only_in_stock);
         const sort = String(rawArgs.sort || "").trim();
 
-        const catalog = await getRichCatalog(container);
-        let list = [...catalog.products];
+        let list = [...(await getRichCatalog(container))];
         if (catFilter) {
           list = list.filter(
             (p) =>
@@ -1032,7 +1034,11 @@ export async function executeAgentTool(
           return recordOk("Sin zonas configuradas", { city, shipping_cop: 0, free_shipping: false });
         }
         const rate = Number((matched as { rate_cop?: number }).rate_cop || 0);
-        const freeMin = Number((matched as { free_shipping_min_cop?: number }).free_shipping_min_cop || 0);
+        const freeMin = Number(
+          (matched as { free_above_cop?: number; free_shipping_min_cop?: number }).free_above_cop ??
+            (matched as { free_shipping_min_cop?: number }).free_shipping_min_cop ??
+            0
+        );
         const isFree = freeMin > 0 && subtotal >= freeMin;
         return recordOk(`Cotización envío ${city || "nacional"}`, {
           zone: matched,
@@ -1041,7 +1047,7 @@ export async function executeAgentTool(
           shipping_cop: isFree ? 0 : rate,
           shipping_formatted: formatCop(isFree ? 0 : rate),
           free_shipping: isFree,
-          free_shipping_min_cop: freeMin,
+          free_above_cop: freeMin,
         });
       }
 
@@ -1073,9 +1079,9 @@ export async function executeAgentTool(
         const limit = Math.min(6, Math.max(1, Number(rawArgs.limit) || 3));
         const maxPrice = rawArgs.max_price_cop ? Number(rawArgs.max_price_cop) : null;
         const found = await findProductOrVariant(container, ident);
-        const catalog = await getRichCatalog(container);
+        const allProducts = await getRichCatalog(container);
         const base = found?.product;
-        const candidates = catalog.products
+        const candidates = allProducts
           .filter((p) => (!base || p.id !== base.id) && p.total_inventory > 0)
           .filter((p) => !base || p.category_handle === base.category_handle)
           .filter((p) => !maxPrice || p.min_price_cop <= maxPrice)

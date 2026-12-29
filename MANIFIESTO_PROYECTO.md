@@ -55,7 +55,7 @@
 - [ ] **SEC-05:** Proteger historial de simulador WhatsApp (`whatsapp-simulator`) y separarlo de producción.
 - [ ] **DATA-01 & PAY-01:** Eliminar precios/stock/direcciones ficticias automáticas en importador CSV y `prepareCheckoutForCart`.
 - [x] **DOC-01:** Alinear README y OpenAPI con las herramientas reales (`23` herramientas: `14` existentes + `9` nuevas).
-- [ ] Levantar backend Medusa propio en puerto **`9001`** con PostgreSQL `blue_bloom` y conectar el storefront.
+- [x] Levantar backend Medusa propio en puerto **`9001`** con PostgreSQL `blue_bloom` (puerto `5434`, `216` productos importados, `23` herramientas verificadas en vivo).
 
 ### Fase 2 — Importador inteligente de PDF con revisión humana (P0)
 - [x] Subida segura de PDF digital o escaneado (validación de tamaño máx. 25 MB y tipo permitido).
