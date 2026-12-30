@@ -4,6 +4,10 @@ import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCart } from "@/components/CartContext";
+import {
+  calculateWholesalePrice,
+  loadWholesaleConfig,
+} from "@/lib/wholesalePricing";
 import { ImageZoomModal } from "@/components/ImageZoomModal";
 import {
   applyCartPromotion,
@@ -122,14 +126,25 @@ function CarritoInner() {
     .filter((c): c is string => Boolean(c));
   const discountCop = Number(cart?.discount_total || 0);
   const subtotalCop = Number(cart?.item_subtotal ?? cart?.subtotal ?? 0);
-  const finalEstimated = Math.max(0, Number(cart?.total ?? subtotalCop - discountCop));
+  const totalUnits = (cart?.items || []).reduce((sum, i) => sum + i.quantity, 0);
+  const avgUnitPrice = totalUnits > 0 ? Math.round(subtotalCop / totalUnits) : 0;
+  const wholesaleInfo = calculateWholesalePrice(
+    avgUnitPrice,
+    totalUnits,
+    typeof window !== "undefined" ? loadWholesaleConfig() : undefined
+  );
+  const wholesaleDiscountCop = wholesaleInfo.savingsCop;
+  const finalEstimated = Math.max(
+    0,
+    Number(subtotalCop - discountCop - wholesaleDiscountCop)
+  );
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
       <div className="border-b border-sandBorder pb-5 mb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-serif text-3xl sm:text-5xl font-semibold text-ink">
-            Tu carrito de demostración
+            Tu carrito
           </h1>
           <p className="mt-2 text-sm text-inkMuted">
             Administra cantidades, aplica promociones creadas en el panel administrativo y descubre piezas complementarias.
@@ -174,7 +189,7 @@ function CarritoInner() {
             Tu carrito está vacío por ahora
           </h2>
           <p className="text-sm text-inkMuted max-w-md mx-auto">
-            Agrega una pulsera, collar o pendientes desde el catálogo o pídele al asesor de WhatsApp que arme un carrito por ti.
+            Agrega productos desde el catálogo para ver el resumen de tu pedido y descuentos por volumen.
           </p>
           <div className="flex flex-col sm:flex-row justify-center gap-3 pt-2">
             <Link
@@ -408,11 +423,27 @@ function CarritoInner() {
                 {/* Totales */}
                 <dl className="space-y-2 text-sm border-y border-sandBorder py-4">
                   <div className="flex justify-between">
-                    <dt className="text-inkMuted">Subtotal piezas</dt>
+                    <dt className="text-inkMuted">Subtotal productos ({totalUnits} uds.)</dt>
                     <dd className="font-semibold text-ink">
                       {formatCop(subtotalCop)}
                     </dd>
                   </div>
+                  {wholesaleDiscountCop > 0 && (
+                    <div className="flex justify-between text-emerald-700">
+                      <dt className="font-medium">
+                        Descuento mayorista ({wholesaleInfo.activeTier?.label}: -{wholesaleInfo.discountPct}%)
+                      </dt>
+                      <dd className="font-semibold">
+                        - {formatCop(wholesaleDiscountCop)}
+                      </dd>
+                    </div>
+                  )}
+                  {wholesaleInfo.nextTier && wholesaleInfo.unitsToNextTier > 0 && (
+                    <p className="text-[11px] text-inkMuted bg-ivory border border-sandBorder rounded px-2.5 py-1.5">
+                      Agrega <strong>{wholesaleInfo.unitsToNextTier}</strong> unidad(es) más para desbloquear{" "}
+                      <strong>-{wholesaleInfo.nextTier.discountPct}%</strong> mayorista.
+                    </p>
+                  )}
                   {discountCop > 0 && (
                     <div className="flex justify-between text-goldDark">
                       <dt className="font-medium">Descuento promoción</dt>

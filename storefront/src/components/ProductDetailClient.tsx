@@ -18,6 +18,7 @@ import {
 import { useCart } from "@/components/CartContext";
 import { ImageZoomModal } from "@/components/ImageZoomModal";
 import { FlashSaleBanner } from "@/components/FlashSaleBanner";
+import { WholesaleTiersTable } from "@/components/WholesaleTiersTable";
 
 export function ProductDetailClient({
   handle,
@@ -337,6 +338,13 @@ export function ProductDetailClient({
               {product.description || `${product.title} — ${product.category}.`}
             </p>
           </div>
+
+          {selectedVariant && (
+            <WholesaleTiersTable
+              unitPriceCop={selectedVariant.price_cop}
+              quantity={quantity}
+            />
+          )}
 
           <div className="p-4 rounded-lg bg-sand/70 border border-sandBorder space-y-1">
             <div className="flex items-baseline gap-3 flex-wrap">

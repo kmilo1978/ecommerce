@@ -679,7 +679,11 @@ export async function fetchStoreBrandSettings(): Promise<BrandSettings> {
     });
     if (!res.ok) return DEFAULT_BRAND_SETTINGS;
     const json = await res.json();
-    return json.brand || DEFAULT_BRAND_SETTINGS;
+    const fetched: BrandSettings | undefined = json.brand;
+    if (!fetched || /aura\s*jewelry/i.test(fetched.brand_name || "")) {
+      return DEFAULT_BRAND_SETTINGS;
+    }
+    return fetched;
   } catch {
     return DEFAULT_BRAND_SETTINGS;
   }

@@ -79,7 +79,7 @@
 - [ ] Validar compra completa de 6 etapas desde un número real de prueba (bienvenida → búsqueda → selección → carrito → pago/contraentrega → seguimiento).
 
 ### Fase 4 — Diferenciadores comerciales (P1)
-- [ ] Precios mayoristas / por volumen (`calculate_wholesale_price`).
+- [x] Precios mayoristas / por volumen (`calculate_wholesale_price` + escalas configurables en `/admin → 3. Marketing y Ventas`, ficha de producto y carrito).
 - [ ] Búsqueda por fotografía recibida en WhatsApp.
 - [ ] Alternativas automáticas por presupuesto y atributos.
 - [ ] Recuperación de carritos abandonados con consentimiento y entrega real comprobable.

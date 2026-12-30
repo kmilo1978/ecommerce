@@ -23,6 +23,7 @@ import { useBrandTheme } from "@/components/BrandThemeProvider";
 import { AdminSuiteModules, SuiteTabId } from "@/components/AdminSuiteModules";
 import { AdminReadinessSummary } from "@/components/AdminReadinessSummary";
 import { BulkCatalogUploader } from "@/components/BulkCatalogUploader";
+import { WholesalePricingCard } from "@/components/WholesalePricingCard";
 import { BLUE_BLOOM_PRODUCTS, getLocalCatalog } from "@/lib/localCatalog";
 
 type AbandonedCartItem = {
@@ -1982,7 +1983,9 @@ export default function AdminDashboardPage() {
 
       {/* Pestaña Promociones y Cupones */}
       {!loading && !error && tab === "promotions" && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="space-y-6">
+          <WholesalePricingCard />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form
             onSubmit={handleCreatePromotion}
             className="lg:col-span-5 bg-white border border-sandBorder rounded-lg p-5 space-y-4"
@@ -2125,6 +2128,7 @@ export default function AdminDashboardPage() {
               </div>
             )}
           </div>
+        </div>
         </div>
       )}
 

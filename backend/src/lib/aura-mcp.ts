@@ -403,6 +403,21 @@ export const AURA_AGENT_TOOLS: AgentToolDefinition[] = [
       },
     },
   },
+  {
+    name: "calculate_wholesale_price",
+    http_path: "/agent/tools/calculate_wholesale_price",
+    description:
+      "Calcula el precio unitario, total y ahorro por volumen/mayorista para un producto y cantidad dada.",
+    inputSchema: {
+      type: "object",
+      required: ["quantity"],
+      properties: {
+        identifier: { type: "string", description: "ID, SKU, handle o nombre del producto" },
+        unit_price_cop: { type: "number", description: "Precio unitario base opcional en COP si no se envía identifier" },
+        quantity: { type: "number", description: "Cantidad solicitada por el cliente" },
+      },
+    },
+  },
 ];
 
 let agentHubTablesReady = false;
@@ -1106,6 +1121,49 @@ export async function executeAgentTool(
         return recordOk(`${candidates.length} alternativas encontradas`, {
           base_product: base ? { id: base.id, title: base.title } : null,
           alternatives: candidates,
+        });
+      }
+
+      case "calculate_wholesale_price": {
+        const qty = Math.max(1, Math.floor(Number(rawArgs.quantity) || 1));
+        let baseUnit = Number(rawArgs.unit_price_cop || 0);
+        let productTitle = "";
+        if (rawArgs.identifier) {
+          const found = await findProductOrVariant(container, String(rawArgs.identifier));
+          if (found?.variant) {
+            baseUnit = found.variant.price_cop;
+            productTitle = found.product.title;
+          }
+        }
+        if (baseUnit <= 0) {
+          return recordErr("Debes indicar un 'identifier' válido o 'unit_price_cop' > 0.");
+        }
+        const tiers = [
+          { label: "Detal", min_qty: 1, discount_pct: 0 },
+          { label: "Pack x3+", min_qty: 3, discount_pct: 10 },
+          { label: "Mayorista x6+", min_qty: 6, discount_pct: 18 },
+          { label: "Distribuidor x12+", min_qty: 12, discount_pct: 25 },
+        ];
+        const active = [...tiers].reverse().find((t) => qty >= t.min_qty) || tiers[0];
+        const next = tiers.find((t) => t.min_qty > qty) || null;
+        const unitPriceCop = Math.round(baseUnit * (1 - active.discount_pct / 100));
+        const baseTotalCop = baseUnit * qty;
+        const totalCop = unitPriceCop * qty;
+        const savingsCop = Math.max(0, baseTotalCop - totalCop);
+        return recordOk(`Precio mayorista (${active.label}: -${active.discount_pct}%)`, {
+          product: productTitle || null,
+          quantity: qty,
+          tier: active.label,
+          discount_pct: active.discount_pct,
+          base_unit_price_cop: baseUnit,
+          unit_price_cop: unitPriceCop,
+          unit_price_formatted: formatCop(unitPriceCop),
+          total_cop: totalCop,
+          total_formatted: formatCop(totalCop),
+          savings_cop: savingsCop,
+          savings_formatted: formatCop(savingsCop),
+          units_to_next_tier: next ? next.min_qty - qty : 0,
+          next_tier: next,
         });
       }
 
