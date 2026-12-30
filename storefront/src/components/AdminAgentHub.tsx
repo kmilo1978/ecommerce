@@ -36,7 +36,7 @@ type HubLog = {
 };
 
 const DEFAULT_ARGS_BY_TOOL: Record<string, string> = {
-  search_products: JSON.stringify({ query: "pulsera", max_price_cop: 300000 }, null, 2),
+  search_products: JSON.stringify({ query: "producto", max_price_cop: 150000 }, null, 2),
   get_product_details: JSON.stringify({ identifier: "leather-anchor" }, null, 2),
   check_inventory: JSON.stringify({ identifier: "leather-anchor" }, null, 2),
   get_price: JSON.stringify({ identifier: "leather-anchor" }, null, 2),
@@ -46,7 +46,7 @@ const DEFAULT_ARGS_BY_TOOL: Record<string, string> = {
   add_to_cart: JSON.stringify({ identifier: "leather-anchor", quantity: 1 }, null, 2),
   get_order_status: JSON.stringify({ identifier: "1" }, null, 2),
   create_lead: JSON.stringify(
-    { name: "Cliente desde IA", phone: "3001112233", interest: "Pulsera dorada" },
+    { name: "Cliente desde IA", phone: "3001112233", interest: "Producto destacado" },
     null,
     2
   ),
@@ -213,7 +213,7 @@ export function AdminAgentHub({
   const stdioConfigJson = JSON.stringify(
     {
       mcpServers: {
-        "aura-jewelry": {
+        "ecommerce-store": {
           command: "node",
           args: [endpoints.stdio_script_path],
           env: {
@@ -232,7 +232,7 @@ export function AdminAgentHub({
   const remoteMcpJson = JSON.stringify(
     {
       mcpServers: {
-        "aura-jewelry-http": {
+        "ecommerce-store-http": {
           url: endpoints.mcp_http_url,
           transport: "http",
           ...(settings.public_agent_access
@@ -255,7 +255,7 @@ export function AdminAgentHub({
       ? ""
       : `\n  -H "Authorization: Bearer ${settings.agent_api_key}" ^`
   }
-  -d "{\\"tool\\":\\"search_products\\",\\"arguments\\":{\\"query\\":\\"pulsera\\"}}"`;
+  -d "{\\"tool\\":\\"search_products\\",\\"arguments\\":{\\"query\\":\\"producto\\"}}"`;
 
   return (
     <div className="space-y-6">

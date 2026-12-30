@@ -126,7 +126,7 @@ export function AdminSuiteModules({
     "admin" | "vendor" | "editor" | "support"
   >("vendor");
   const [roleCommission, setRoleCommission] = useState("15");
-  const [roleCategory, setRoleCategory] = useState("Pulseras");
+  const [roleCategory, setRoleCategory] = useState("General");
   const [savingRole, setSavingRole] = useState(false);
 
   // Test WhatsApp Alert
@@ -462,7 +462,7 @@ export function AdminSuiteModules({
           action: "send_test",
           test_message:
             testAlertMsg.trim() ||
-            "Prueba en vivo: alerta operativa de Aura Jewelry conectada.",
+            "Prueba en vivo: alerta operativa de la tienda conectada.",
         }),
       });
       const json = await res.json();
@@ -978,7 +978,7 @@ export function AdminSuiteModules({
                 required
                 value={flashTitle}
                 onChange={(e) => setFlashTitle(e.target.value)}
-                placeholder="Ej: Solo por 24 horas en Pulseras"
+                placeholder="Ej: Solo por 24 horas en destacados"
                 className="aura-input"
               />
             </div>

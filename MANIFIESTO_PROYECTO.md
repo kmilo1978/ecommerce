@@ -44,7 +44,7 @@
 - [x] Corregir contraste del enlace `Mi Cuenta y Devoluciones` en la barra superior oscura (`SiteShell.tsx`).
 - [x] Ajustar espacio blanco en la tarjeta pequeña `Catálogo Femenino` en la portada (`page.tsx`).
 - [x] Silenciar/evitar llamadas CORS al antiguo puerto `9000` (`/store/pixels` y `/store/flash-sales`).
-- [ ] Limpiar textos de ejemplo restantes en sub-pestañas heredadas (`AdminSuiteModules.tsx`, `AdminAgentHub.tsx`).
+- [x] Limpiar textos de ejemplo restantes en sub-pestañas heredadas (`AdminSuiteModules.tsx`, `AdminAgentHub.tsx`).
 
 ### Fase 1 — Seguridad y preparación (P0 — Obligatorio antes de salir a vivo)
 - [x] **SEC-07:** Quitar fallback `"supersecret"` de `jwtSecret` y `cookieSecret` en `backend/medusa-config.ts`.
@@ -52,7 +52,7 @@
 - [x] **SEC-01 & SEC-06:** Unificar permisos en `generate_checkout` (`allow_checkout_completion`) junto a `/mcp`, `/agent/invoke` y `/agent/tools/*`.
 - [x] **SEC-03:** Validar firma HMAC, importe, moneda e idempotencia (`event_id`) en el webhook de Bold (`hooks/payment/bold/route.ts`).
 - [x] **SEC-04:** Exigir verificación de titularidad (`verification_email`) en `get_order_status` y devolver datos mínimos.
-- [ ] **SEC-05:** Proteger historial de simulador WhatsApp (`whatsapp-simulator`) y separarlo de producción.
+- [x] **SEC-05:** Proteger historial de simulador WhatsApp (`whatsapp-simulator`) exigiendo `session_id` o `x-admin-api-key`.
 - [ ] **DATA-01 & PAY-01:** Eliminar precios/stock/direcciones ficticias automáticas en importador CSV y `prepareCheckoutForCart`.
 - [x] **DOC-01:** Alinear README y OpenAPI con las herramientas reales (`23` herramientas: `14` existentes + `9` nuevas).
 - [x] Levantar backend Medusa propio en puerto **`9001`** con PostgreSQL `blue_bloom` (puerto `5434`, `216` productos importados, `23` herramientas verificadas en vivo).

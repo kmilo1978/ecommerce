@@ -21,6 +21,17 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     return res.json({ session_id: sessionId, messages: result.rows });
   }
 
+  // SEC-05: No exponer historial global de conversaciones sin session_id ni clave admin
+  const adminKey = process.env.ADMIN_DEMO_API_KEY;
+  const headerKey = String(req.headers["x-admin-api-key"] || "");
+  if (!adminKey || headerKey !== adminKey) {
+    return res.status(401).json({
+      ok: false,
+      message:
+        "Debes indicar 'session_id' para ver tu conversación o autenticarte como administrador.",
+    });
+  }
+
   const result = await pg.raw(
     `SELECT * FROM aura_conversations ORDER BY id DESC LIMIT 100`
   );
