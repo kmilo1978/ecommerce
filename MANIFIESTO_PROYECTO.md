@@ -111,6 +111,34 @@
 | Fecha | Decisión | Motivo |
 | :--- | :--- | :--- |
 | 29/12/2026 | Usar 1 solo repositorio con 2 ramas (`main` limpia + `demo-blue-bloom`) | Evita mantener 2 bases de código separadas |
-| 29/12/2026 | Backend propio en puerto `9001` (PostgreSQL `blue_bloom`) | No interferir con el proyecto del puerto `9000` |
+| 29/12/2026 | Backend propio en puerto `9001` (PostgreSQL `blue_bloom` en `5434`) | No interferir con el proyecto del puerto `9000` (`aura_jewelry`) |
 | 29/12/2026 | No duplicar motor conversacional ni inventario en prompts | Medusa es fuente de verdad; Lety.ai es canal conversacional |
-| 29/12/2026 | Cerrar Seguridad P0 antes de conectar compradores reales | Corrige hallazgos críticos `SEC-01` a `SEC-07` |
+| 29/12/2026 | Cerrar Seguridad P0 antes de conectar compradores reales | Cerrados `SEC-01` a `SEC-07` en código |
+| 29/12/2026 | Dejar integración con Lety.ai / WhatsApp para una siguiente etapa | Priorizar núcleo ecommerce, importador PDF, mayorista y seguridad |
+
+---
+
+## 6. Guía rápida para retomar en la próxima sesión
+
+### Estado exacto en GitHub
+- **`main`** (`4fbb031`) → Plantilla madre limpia (genérica para cualquier producto, 0 datos de Blue Bloom).
+  - *Pendiente menor:* sincronizar los últimos 2 commits (`5dfff5e` y `1c82555`: precios mayoristas + `SEC-05` + limpieza final).
+- **`demo-blue-bloom`** (`1c82555` + este manifiesto) → Piloto completo con **216 perfumes**, **216 fotos reales**, **24 herramientas HTTP/MCP**, asistente de 4 pasos, Importador PDF con revisión humana, Precios mayoristas y backend propio en `:9001`.
+
+### Cómo volver a encender todo en local (PowerShell)
+```powershell
+# Terminal 1 — Backend Medusa propio (:9001 -> PostgreSQL blue_bloom :5434)
+Set-Location "blue-bloom-ecommerce\backend"
+npx medusa develop -p 9001
+
+# Terminal 2 — Tienda Next.js (:8005)
+Set-Location "blue-bloom-ecommerce\storefront"
+npx next dev -p 8005
+```
+
+### Próximo bloque recomendado al retomar
+1. **`DATA-01` & `PAY-01`:** quitar precios/stock/direcciones ficticias automáticas en `import-csv` y `prepareCheckoutForCart`.
+2. **Publicación directa del Importador PDF → Medusa `:9001`** (no solo JSON local).
+3. **Sincronizar `main`** con los últimos cambios de precios mayoristas + `SEC-05`.
+4. **Cargar precios oficiales reales** de los 216 perfumes de Blue Bloom (cuando estén listos).
+5. **Retomar Lety.ai + WhatsApp** (toolkit de 24 herramientas en HTTPS y prueba de compra de 6 etapas).
